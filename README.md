@@ -81,6 +81,7 @@ git clone https://github.com/legalize-kr/legalize-kr vendor/legalize-kr
 ```
 /legal-answer 개인정보보호법상 개인정보 유출 통지는 며칠 이내에 해야 하나?
 /legal-answer '접근권한 최소화' 통제에 관련되는 법령과 ISMS-P 인증기준을 매핑해줘
+/legal-answer 클라우드로 옮긴 고객상담 시스템의 제3자 리스크를 점검해줘 (개인정보 처리위탁 포함)
 /legal-answer 개인정보보호법 2026-03-10 개정으로 뭐가 바뀌었고, 시행일별로 우리가 뭘 대응해야 하나?
 ```
 질의 유형에 따라 자동으로 흐름이 갈립니다.
@@ -118,6 +119,7 @@ python3 tools/rag.py search "<질의>" --collection <이름> -k 5
 | [tools/crossmap.py](tools/crossmap.py) | 통제↔법령 크로스매핑 | `python3 tools/crossmap.py by-law 개인정보보호법 --jo 29` |
 | [tools/pdf2md.py](tools/pdf2md.py) | PDF → Markdown(표·쪽 표시 유지, 원문 대조) | `python3 tools/pdf2md.py data/kb_src/안내서.pdf` |
 | [tools/relations.py](tools/relations.py) | 인그레스트 시 관계 추출(ISMS-P 관련 법규)·역방향 조회 | `python3 tools/relations.py by-item 2.9.4` |
+| [tools/third_party.py](tools/third_party.py) | IT업무 위탁 제3자 리스크 점검(항목·근거 원문·점검표) | `python3 tools/third_party.py list --type cloud,pinfo` |
 | [tools/kb_fix.py](tools/kb_fix.py) | 변환 md의 한 쪽을 검증된 교정본으로 교체(원본에 없는 단어 거부) | `python3 tools/kb_fix.py data/kb_src/안내서.md --page 96 --file 교정본.md --check` |
 | [tools/rag.py](tools/rag.py) | PDF 지식베이스 검색(키워드+의미 하이브리드) | `python3 tools/rag.py search "접속기록 보관" --collection isms` |
 | [tools/kb_add.py](tools/kb_add.py) | URL→다운로드→인그레스트 | `python3 tools/kb_add.py "<url>" --collection fsec` |
@@ -131,7 +133,7 @@ python3 tools/rag.py search "<질의>" --collection <이름> -k 5
 ## 스킬 · 문서
 - **스킬**: [skills/legal-answer](skills/legal-answer/SKILL.md) — 표준 답변(근거 인용·계층 태깅·시행일 as-of·환각 가드·참고 고지). `~/.claude/skills/legal-answer`에 심볼릭 링크로 전역 등록(STEP 1)
 - **규약**: [CLAUDE.md](CLAUDE.md) — 이 저장소의 출력 규약(MANDATORY)
-- **문서**: [docs/00-data-sources.md](docs/00-data-sources.md) 데이터 갭 · [docs/01-architecture.md](docs/01-architecture.md) 아키텍처 · [docs/02-mcp-setup.md](docs/02-mcp-setup.md) MCP · [docs/03-legalize-integration.md](docs/03-legalize-integration.md) legalize-kr · [docs/04-p2-p3-implementation.md](docs/04-p2-p3-implementation.md) 매핑/개정영향 · [docs/05-rag.md](docs/05-rag.md) RAG
+- **문서**: [docs/00-data-sources.md](docs/00-data-sources.md) 데이터 갭 · [docs/01-architecture.md](docs/01-architecture.md) 아키텍처 · [docs/02-mcp-setup.md](docs/02-mcp-setup.md) MCP · [docs/03-legalize-integration.md](docs/03-legalize-integration.md) legalize-kr · [docs/04-p2-p3-implementation.md](docs/04-p2-p3-implementation.md) 매핑/개정영향 · [docs/05-rag.md](docs/05-rag.md) RAG · [docs/07-third-party-risk.md](docs/07-third-party-risk.md) 제3자 리스크 점검
 
 ---
 
