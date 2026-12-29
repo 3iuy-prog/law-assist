@@ -79,7 +79,7 @@ def legalize_state() -> str:
         import legalize
         legalize.sync()
         head = legalize._git_try("log", "-1", "--format=%h %cs").stdout.strip()
-        fetched = legalize.REPO / ".git" / "FETCH_HEAD"
+        fetched = legalize.SYNC_OK  # 최신 확인에 성공한 시각
         when = (datetime.datetime.fromtimestamp(fetched.stat().st_mtime).strftime("%Y-%m-%d %H:%M")
                 if fetched.exists() else "기록 없음")
         _cache["legalize_head"] = f"legalize-kr {head} (마지막 원격 확인 {when})"
