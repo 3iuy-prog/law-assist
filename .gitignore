@@ -22,6 +22,10 @@ data/cache/
 data/kb/
 data/kb_src/
 
+# 협회·금감원 저작물(공개 저장소에 전문을 올리지 않음). 고시·세칙 발췌본은 커밋한다
+data/third_party_src/금융투자협회_*.txt
+data/third_party_src/금감원_*.txt
+
 # legalize-kr 서브클론 (필요 시 별도 clone)
 vendor/legalize-kr/
 
