@@ -17,7 +17,7 @@
       오늘 현행을 원하면 --as-of <오늘> 을 쓴다. (공포 != 시행)
 
 동기화: 매 실행 시 원격(origin) 최신 여부를 확인하고 뒤처져 있으면 자동으로 맞춘다
-      (확인은 하루 1회로 제한, --no-sync 로 생략 가능). legalize-kr은 이력 백필로
+      (확인은 성공 기준 하루 1회로 제한, --no-sync 로 생략 가능. 실패하면 조회 결과에 기준일 표시). legalize-kr은 이력 백필로
       force-push되는 경우가 있어 pull 대신 fetch + reset --hard 를 쓴다.
 """
 from __future__ import annotations
@@ -33,6 +33,9 @@ TODAY = datetime.date.today().isoformat()
 
 REPO = Path(__file__).resolve().parent.parent / "vendor" / "legalize-kr"
 FETCH_TTL_HOURS = 24  # 원격 확인 최소 간격
+FETCH_TIMEOUT_SEC = 600  # 원격이 이력을 다시 쓰면 커밋 10만 개 이상을 새로 받는다(60초로는 실패했음)
+SYNC_OK = REPO / ".git" / "legalize_sync_ok"  # 최신 확인에 '성공'한 시각. FETCH_HEAD는 실패해도 갱신될 수 있어 쓰지 않는다
+stale_note = ""  # 최신화에 실패했으면 조회 결과에 붙일 기준일 안내
 
 # 대상 법률: 친숙한 별칭 → legalize-kr 디렉토리명(공백 제거)
 LAWS = {
@@ -93,34 +96,38 @@ def sync(force: bool = False) -> None:
     vendor 저장소에 로컬 수정이 있으면 건드리지 않는다.
     상태 메시지는 stdout 파싱을 깨지 않도록 stderr로 낸다.
     """
-    fetch_head = REPO / ".git" / "FETCH_HEAD"
-    if not force and fetch_head.exists():
-        if time.time() - fetch_head.stat().st_mtime < FETCH_TTL_HOURS * 3600:
-            return  # 최근에 확인함
+    if not force and SYNC_OK.exists():
+        if time.time() - SYNC_OK.stat().st_mtime < FETCH_TTL_HOURS * 3600:
+            return  # 최근에 최신 확인 성공
     try:
-        r = _git_try("fetch", "origin", timeout=60)
+        r = _git_try("fetch", "origin", timeout=FETCH_TIMEOUT_SEC)
     except subprocess.TimeoutExpired:
-        print("⚠️ legalize-kr fetch 시간 초과 — 로컬본으로 진행", file=sys.stderr)
-        return
+        return _stale(f"fetch 시간 초과({FETCH_TIMEOUT_SEC}초)")
     if r.returncode != 0:
-        print("⚠️ legalize-kr fetch 실패(오프라인?) — 로컬본으로 진행", file=sys.stderr)
-        return
+        return _stale("fetch 실패(오프라인?)")
     remote = _remote_ref()
     local = _git_try("rev-parse", "HEAD").stdout.strip()
     target = _git_try("rev-parse", remote).stdout.strip()
-    if not target or local == target:
-        return
-    if _git_try("status", "--porcelain").stdout.strip():
-        print("⚠️ vendor/legalize-kr에 로컬 수정이 있어 자동 동기화 건너뜀 "
-              "(수정을 치우고 `legalize.py sync` 실행)", file=sys.stderr)
-        return
-    old = _git_try("log", "-1", "--format=%h %cs").stdout.strip()
-    r = _git_try("reset", "--hard", remote)
-    if r.returncode == 0:
+    if not target:
+        return _stale(f"원격 기준({remote})을 찾지 못함")
+    if local != target:
+        if _git_try("status", "--porcelain").stdout.strip():
+            return _stale("vendor/legalize-kr에 로컬 수정이 있어 건너뜀, 수정을 치우고 `legalize.py sync` 실행")
+        old = _git_try("log", "-1", "--format=%h %cs").stdout.strip()
+        r = _git_try("reset", "--hard", remote)
+        if r.returncode != 0:
+            return _stale(f"reset 실패: {r.stderr.strip()}")
         new = _git_try("log", "-1", "--format=%h %cs").stdout.strip()
         print(f"🔄 legalize-kr 최신본 동기화: {old} → {new}", file=sys.stderr)
-    else:
-        print(f"⚠️ legalize-kr 동기화 실패: {r.stderr.strip()}", file=sys.stderr)
+    SYNC_OK.touch()
+
+
+def _stale(reason: str) -> None:
+    """최신화 실패를 알리고, 조회 결과에도 로컬본 기준일을 남긴다. 다음 실행에서 다시 시도한다."""
+    global stale_note
+    day = _git_try("log", "-1", "--format=%cs").stdout.strip() or "미상"
+    stale_note = f"⚠️ legalize-kr 최신화 실패 — {day} 기준 로컬본 (이후 개정 미반영 가능)"
+    print(f"{stale_note} / 사유: {reason}", file=sys.stderr)
 
 
 def frontmatter(text: str) -> dict:
@@ -294,6 +301,8 @@ def cmd_show(a):
         banner = (f"  ⚠️ 시행예정본: 시행일 {효} > 오늘 {TODAY} (아직 현행 아님)\n"
                   f"     오늘 현행: 시행 {eff}본 — 현행 조회는 `--as-of {TODAY}` 사용\n")
     print(f"# {fm.get('제목', a.name)} ({a.kind})  시행 {효} / 공포 {fm.get('공포일자','?')}")
+    if stale_note:
+        print(f"  {stale_note}")
     if banner:
         print(banner, end="")
     print(f"  출처: {fm.get('출처','')}\n")
