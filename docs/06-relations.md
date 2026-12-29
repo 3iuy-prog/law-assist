@@ -65,7 +65,13 @@ docling이 3.5.2 머리말을 `| 항 | 목 3.5.2 정보주체 권리보장 |`로
 
 ## 시행령 → 법률 (decree_delegation)
 법령은 RAG 문서가 아니라 legalize-kr 원문이라 '넣는 시점'이 다르다 — **legalize-kr가 바뀐 뒤 첫 조회 때** 자동으로 다시 추출한다
-(`ensure_delegations`: 결과 파일의 legalize-kr 커밋이 현재와 다르면 재추출, 약 9초). 결과는 `data/relations/legalize_시행령_위임.json`.
+(`ensure_delegations`: 결과 파일의 legalize-kr 커밋이 현재와 다르면 재추출, 약 4~9초).
+
+- 기준본: `data/relations/legalize_시행령_위임.json`. 저장소에 커밋된 파일이며, 조회 중에는 바뀌지 않는다. legalize-kr가 없는 환경에서는 이 파일로 조회한다.
+- 재추출본: `data/cache/relations/legalize_시행령_위임.json`. git에서 제외되며, 있으면 기준본 대신 읽는다. 지워도 다음 조회 때 다시 만들어진다.
+- 기준본을 새 법령 데이터로 갱신하려면 `by-law`를 한 번 조회한 뒤 재추출본을 기준본 위치로 복사해 커밋한다.
+
+추출 규칙과 결과:
 
 - 대상: 대상 5법 시행령의 **오늘 기준 시행본** 본문(부칙 제외)의 `법 제N조[제M항]`. `같은 법 제N조`(다른 법률)는 제외.
 - 같은 (시행령 조, 법률 조) 쌍은 하나로 묶고 언급 횟수·종류별 개수·항을 남긴다. 법률 조문이 오늘 기준 시행본에 있는지 대조.
@@ -84,4 +90,5 @@ python3 tools/relations.py extract data/kb_src/<안내서>.md     # 수동 재�
 python3 tools/relations.py list
 ```
 - 결과 파일(`data/relations/*.json`)은 저장소에 포함한다 — 항목번호·조문번호·조문 제목 같은 사실 관계뿐이고, 원본 PDF가 없는 환경에서도 역방향 조회를 쓰기 위해.
+  시행령 → 법률 관계를 조회 중에 다시 추출한 결과만 예외로 `data/cache/relations/`에 두며 커밋하지 않는다(갱신 방법은 위 '시행령 → 법률' 절).
 - 안내서 새 판을 넣으면 다시 추출되므로, 이전 판 결과와 diff하면 "이번 개정에서 어느 항목의 관련 법규가 바뀌었나"가 보인다.

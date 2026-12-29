@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """문서에서 관계(그래프의 간선)를 추출해 data/relations/에 저장하고 조회한다.
+시행령 → 법률 관계는 legalize-kr가 바뀌면 다시 추출해 data/cache/relations/(git 제외)에 둔다.
 
 RAG 검색은 상위 몇 개만 돌려주므로 "이 조문에 걸린 항목 전부" 같은 역방향·전수 질의를 빠짐없이 못 한다.
 그래서 원문에 관계가 **명시적으로 적힌** 문서는 인그레스트할 때(rag.py ingest가 자동 호출) 관계를 뽑아 둔다.
@@ -25,6 +26,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import json
+import os
 import re
 import sys
 from collections import Counter
@@ -241,7 +243,8 @@ CHECKS = {"isms_related_laws": check_items}
 
 
 # ---------- 추출기: 시행령 → 법률 위임·근거 (legalize-kr) ----------
-DELEG_FILE = REL_DIR / "legalize_시행령_위임.json"
+DELEG_FILE = REL_DIR / "legalize_시행령_위임.json"                              # 저장소에 커밋된 기준본. 조회 중에는 쓰지 않는다
+DELEG_CACHE = ROOT / "data" / "cache" / "relations" / DELEG_FILE.name          # 재추출본(git 제외). 있으면 기준본 대신 읽는다
 LAW_REF = re.compile(r"(?<![가-힣])(?<!같은 )법 (제(\d+)조(?:의(\d+))?)((?:제\d+항)?)")
 DECREE_HEAD = re.compile(r"^#####\s*(제\d+조(?:의\d+)?)\s*\(([^)]*)\)", re.M)
 
@@ -293,33 +296,45 @@ def extract_delegations() -> Path:
                          "to": {"type": "law", "name": law, "kind": "법률", "article": jo,
                                 "title_in_source": st.get("current_title"), "paragraphs": sorted(e["paras"])},
                          "relation": kind, "mentions": e["count"], "kinds": dict(e["kinds"]), **st})
-    REL_DIR.mkdir(parents=True, exist_ok=True)
     meta = {"source": "legalize-kr 시행령", "extractor": "decree_delegation",
             "extracted": datetime.date.today().isoformat(), "legalize": head, "basis": bases,
             "relation": "대통령령 위임 = 문맥에 '대통령령으로 정하는', 근거 = '…에 따라/의하여', 그 외 참조. 부칙 제외",
             "status_count": dict(Counter(r["status"] for r in rels)),
             "relation_count": dict(Counter(r["relation"] for r in rels))}
-    DELEG_FILE.write_text(json.dumps({"_meta": meta, "relations": rels}, ensure_ascii=False, indent=1),
-                          encoding="utf-8")
-    return DELEG_FILE
+    # 조회만 해도 저장소에 변경이 남지 않게 캐시에 쓴다. 동시 조회가 쓰다 만 파일을 읽지 않게 임시 파일에 쓴 뒤 바꾼다
+    DELEG_CACHE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = DELEG_CACHE.with_name(f"{DELEG_CACHE.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps({"_meta": meta, "relations": rels}, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, DELEG_CACHE)
+    return DELEG_CACHE
+
+
+def _deleg_commit(p: Path) -> str | None:
+    """위임 관계 파일을 추출할 때의 legalize-kr 커밋 표기. 파일이 없거나 깨졌으면 None."""
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))["_meta"]["legalize"].split(" (")[0]
+    except (OSError, ValueError, KeyError):
+        return None
 
 
 def ensure_delegations(quiet: bool = False) -> None:
-    """위임 관계 파일이 없거나, 추출 당시 legalize-kr 커밋이 지금과 다르면 다시 추출(동기화로 개정이 들어온 경우)."""
+    """기준본도 캐시도 지금 legalize-kr 커밋에서 추출한 것이 아니면 캐시를 다시 만든다(동기화로 개정이 들어온 경우).
+    기준본이 지금 커밋과 맞으면 캐시는 필요 없으므로 지운다."""
     import legalize
     if not legalize.REPO.exists():
         return
-    cur = legalize_state()
-    if DELEG_FILE.exists():
-        old = json.loads(DELEG_FILE.read_text(encoding="utf-8"))["_meta"].get("legalize", "")
-        if old.split(" (")[0] == cur.split(" (")[0]:
-            return
+    cur = legalize_state().split(" (")[0]
+    if _deleg_commit(DELEG_FILE) == cur:
+        DELEG_CACHE.unlink(missing_ok=True)
+        return
+    if _deleg_commit(DELEG_CACHE) == cur:
+        return
     import time
     t0 = time.time()
-    extract_delegations()
+    out = extract_delegations()
     if not quiet:
-        m = json.loads(DELEG_FILE.read_text(encoding="utf-8"))["_meta"]
-        print(f"🔗 시행령→법률 관계 재추출({cur.split(' (')[0]}): {m['relation_count']} · {m['status_count']} "
+        m = json.loads(out.read_text(encoding="utf-8"))["_meta"]
+        print(f"🔗 시행령→법률 관계 재추출({cur}): {m['relation_count']} · {m['status_count']} "
               f"· {time.time() - t0:.0f}초", file=sys.stderr)
 
 
@@ -357,9 +372,19 @@ def extract_auto(md: Path, quiet: bool = False) -> Path | None:
 
 
 # ---------- 조회 ----------
+def _files() -> list[Path]:
+    """조회할 관계 파일. 위임 관계는 캐시(재추출본)가 있으면 기준본 대신 캐시를 쓴다.
+    legalize-kr가 없으면 캐시가 최신인지 확인할 수 없으므로 기준본을 쓴다."""
+    import legalize
+    fs = {f.name: f for f in REL_DIR.glob("*.json")}
+    if legalize.REPO.exists() and DELEG_CACHE.exists():
+        fs[DELEG_CACHE.name] = DELEG_CACHE
+    return [fs[n] for n in sorted(fs)]
+
+
 def load_all() -> list[dict]:
     out = []
-    for f in sorted(REL_DIR.glob("*.json")) if REL_DIR.exists() else []:
+    for f in _files():
         d = json.loads(f.read_text(encoding="utf-8"))
         out += [{**r, "_doc": d["_meta"]["source"]} for r in d["relations"]]
     return out
@@ -380,7 +405,7 @@ def _jo(jo: str | None) -> str | None:
 def by_law(name: str, jo: str | None = None) -> list[dict]:
     """이 법령(조문)을 가리키는 관계 전부 — ISMS-P 항목과 시행령 조문. 시행령 관계는 legalize-kr가
     바뀌었으면 먼저 다시 추출한다(동기화로 개정이 들어온 뒤 첫 조회 때 자동 반영)."""
-    jo = _jo(jo)  # 형식 오류는 관계 재추출(파일 변경) 전에 실패
+    jo = _jo(jo)  # 형식 오류는 관계 재추출 전에 실패
     typ, std, kind = canon(name)
     if typ == "law":
         ensure_delegations()
@@ -454,7 +479,7 @@ def cmd_by_item(a):
 
 
 def cmd_list(_):
-    for f in sorted(REL_DIR.glob("*.json")) if REL_DIR.exists() else []:
+    for f in _files():
         m = json.loads(f.read_text(encoding="utf-8"))["_meta"]
         print(f"{f.name}: {m['extractor']} · {m['extracted']} · {m['status_count']}")
 
