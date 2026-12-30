@@ -31,7 +31,8 @@ class Sync(unittest.TestCase):
         self.commit("1")
         subprocess.run(["git", "clone", str(self.origin), str(self.repo)], check=True, capture_output=True)
         self.ok = self.repo / ".git" / "legalize_sync_ok"
-        for name, val in (("REPO", self.repo), ("SYNC_OK", self.ok), ("stale_note", "")):
+        for name, val in (("REPO", self.repo), ("SYNC_OK", self.ok),
+                          ("PATH_INDEX", self.repo / ".git" / "legalize_path_index"), ("stale_note", "")):
             p = mock.patch.object(legalize, name, val)
             p.start()
             self.addCleanup(p.stop)
@@ -69,6 +70,36 @@ class Sync(unittest.TestCase):
         self.commit("2")
         self.assertEqual(self.sync(), "")
         self.assertEqual((self.repo / "a.md").read_text(), "1")
+
+    def test_path_index_is_built_once_and_after_new_history(self):
+        calls, real = [], legalize._git_try
+
+        def spy(*a, **k):
+            calls.append(a[0])
+            return real(*a, **k)
+
+        with mock.patch.object(legalize, "_git_try", spy):
+            self.sync()
+            self.assertEqual(calls.count("commit-graph"), 1)
+            self.sync()
+            self.assertEqual(calls.count("commit-graph"), 1)
+            self.commit("2")
+            self.ok.unlink()
+            self.sync()
+            self.assertEqual(calls.count("commit-graph"), 2)
+
+    def test_path_index_failure_does_not_stop_lookup(self):
+        real = legalize._git_try
+
+        def broken(*a, **k):
+            if a[0] == "commit-graph":
+                raise subprocess.TimeoutExpired("git", 1)
+            return real(*a, **k)
+
+        with mock.patch.object(legalize, "_git_try", broken):
+            self.assertIn("색인 생성 실패", self.sync())
+        self.assertFalse(legalize.PATH_INDEX.exists())  # 다음 실행에서 다시 시도
+        self.assertTrue(self.ok.exists())
 
     def test_local_changes_are_kept(self):
         self.commit("2")

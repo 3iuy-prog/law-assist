@@ -36,6 +36,8 @@ REPO = Path(__file__).resolve().parent.parent / "vendor" / "legalize-kr"
 FETCH_TTL_HOURS = 24  # 원격 확인 최소 간격
 FETCH_TIMEOUT_SEC = 600  # 원격이 이력을 다시 쓰면 커밋 10만 개 이상을 새로 받는다(60초로는 실패했음)
 SYNC_OK = REPO / ".git" / "legalize_sync_ok"  # 최신 확인에 '성공'한 시각. FETCH_HEAD는 실패해도 갱신될 수 있어 쓰지 않는다
+PATH_INDEX = REPO / ".git" / "legalize_path_index"  # 경로 색인을 만들었다는 표시. 새 이력을 받으면 지워서 다시 만든다
+INDEX_TIMEOUT_SEC = 300
 stale_note = ""  # 최신화에 실패했으면 조회 결과에 붙일 기준일 안내
 
 # 대상 법률: 친숙한 별칭 → legalize-kr 디렉토리명(공백 제거)
@@ -46,20 +48,42 @@ LAWS = {
     "개인정보보호법": "개인정보보호법",
     "위치정보법": "위치정보의보호및이용등에관한법률",
 }
+# 원문 조회·개정 분석만 지원하는 법률. relations.py의 시행령 관계 추출은 LAWS만 대상으로 한다
+EXTRA_LAWS = {
+    "정보통신기반보호법": "정보통신기반보호법",
+    "전자서명법": "전자서명법",
+    "금융실명법": "금융실명거래및비밀보장에관한법률",
+    "클라우드컴퓨팅법": "클라우드컴퓨팅발전및이용자보호에관한법률",
+    "여신전문금융업법": "여신전문금융업법",
+}
+SHORT_NAMES = {"여전법": "여신전문금융업법", "클라우드법": "클라우드컴퓨팅법"}  # 이름 일부로는 못 찾는 약칭
 KINDS = ["법률", "시행령", "시행규칙"]  # 시행세칙/고시는 행정규칙 → MCP 담당
 
 
 def resolve(name: str) -> str:
-    """별칭 또는 정식명을 디렉토리명으로 변환."""
-    if name in LAWS:
-        return LAWS[name]
-    if (REPO / "kr" / name).is_dir():
-        return name
-    # 부분 매칭
-    for alias, d in LAWS.items():
-        if name in alias or name in d:
-            return d
-    raise SystemExit(f"❌ 대상 법률 아님: {name}\n   가능: {', '.join(LAWS)}")
+    """별칭·정식명(띄어쓰기 무관)·이름 일부를 디렉토리명으로 변환.
+
+    이름 일부는 대상 법률 중 하나로만 좁혀질 때 쓴다. 여럿이면 엉뚱한 법을 조용히 고르지 않고 후보를 보여 준다.
+    """
+    key = re.sub(r"\s", "", name)
+    targets = {**LAWS, **EXTRA_LAWS}
+    if key in targets:
+        return targets[key]
+    if key in SHORT_NAMES:
+        return targets[SHORT_NAMES[key]]
+    dirs = [d.name for d in (REPO / "kr").iterdir() if d.is_dir()] if (REPO / "kr").is_dir() else []
+    if key in dirs:
+        return key
+    hits = [a for a, d in targets.items() if key and (key in a or key in d)]
+    if len(hits) == 1:
+        return targets[hits[0]]
+    if hits:
+        raise SystemExit(f"❌ 법령 이름이 모호함: {name}\n   후보: {', '.join(hits)}")
+    near = sorted((d for d in dirs if key and key in d), key=len)
+    more = f" 외 {len(near) - 10}건" if len(near) > 10 else ""
+    raise SystemExit(f"❌ 법령을 찾지 못함: {name}\n   대상: {', '.join(targets)}"
+                     + (f"\n   이름이 비슷한 법령(정식명으로 다시 조회): {', '.join(near[:10])}{more}" if near else "")
+                     + "\n   시행령·시행규칙은 --kind로 지정한다. 고시·감독규정은 여기에 없다(법령 MCP로 조회).")
 
 
 def law_path(name: str, kind: str) -> Path:
@@ -91,6 +115,32 @@ def _remote_ref() -> str:
 
 
 def sync(force: bool = False) -> None:
+    """원격 최신본으로 맞춘 뒤, 이력 조회용 경로 색인이 없으면 만든다."""
+    _sync_remote(force)
+    _ensure_path_index()
+
+
+def _ensure_path_index() -> None:
+    """git commit-graph에 '커밋별 변경 경로' 색인을 넣는다.
+
+    색인이 없으면 법령 하나의 이력을 볼 때마다 커밋 10만여 개를 훑어 3~20초가 걸린다. 색인은 속도에만
+    영향을 주고 결과는 같으므로, 만들지 못해도 경고만 하고 진행한다.
+    """
+    if PATH_INDEX.exists():
+        return
+    print("⏳ 이력 색인 생성 중 (처음 한 번은 1~2분, 이후 새 개정을 받았을 때는 몇 초)", file=sys.stderr)
+    try:
+        r = _git_try("commit-graph", "write", "--reachable", "--changed-paths", timeout=INDEX_TIMEOUT_SEC)
+        why = r.stderr.strip() if r.returncode else ""
+    except subprocess.TimeoutExpired:
+        why = "시간 초과"
+    if why:
+        print(f"⚠️ 이력 색인 생성 실패(조회는 되지만 느림): {why}", file=sys.stderr)
+    else:
+        PATH_INDEX.touch()
+
+
+def _sync_remote(force: bool = False) -> None:
     """원격 최신본으로 자동 동기화. 오프라인이면 경고 후 로컬본으로 진행.
 
     force-push(이력 재작성)에도 대응해야 하므로 fetch + reset --hard 를 쓰되,
@@ -118,6 +168,7 @@ def sync(force: bool = False) -> None:
         r = _git_try("reset", "--hard", remote)
         if r.returncode != 0:
             return _stale(f"reset 실패: {r.stderr.strip()}")
+        PATH_INDEX.unlink(missing_ok=True)
         new = _git_try("log", "-1", "--format=%h %cs").stdout.strip()
         print(f"🔄 legalize-kr 최신본 동기화: {old} → {new}", file=sys.stderr)
     SYNC_OK.touch()
@@ -186,6 +237,17 @@ def extract_all_articles(text: str) -> dict[str, str]:
             end = heads[i + 1].start() if i + 1 < len(heads) else len(body)
             out.setdefault(h.group(1), body[h.start():end].strip())
     return out
+
+
+def date_arg(value: str) -> str:
+    """argparse type: YYYY-MM-DD만 받는다. 날짜를 문자열로 비교하므로 '2026-1-5' 같은 값은 엉뚱한 시행본을 고른다."""
+    try:
+        if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+            raise ValueError
+        datetime.date.fromisoformat(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"날짜 형식 오류: {value!r} — YYYY-MM-DD로 쓴다 (예: 2026-01-05)") from None
+    return value
 
 
 def extract_article(text: str, jo: str) -> str | None:
@@ -421,7 +483,7 @@ def cmd_analyze(a):
 
 def cmd_list(_):
     print("=== 대상 법률 (legalize-kr 보유) ===")
-    for alias, d in LAWS.items():
+    for alias, d in {**LAWS, **EXTRA_LAWS}.items():
         kinds = [f.stem for f in sorted((REPO / "kr" / d).glob("*.md"))]
         fm = frontmatter((REPO / "kr" / d / "법률.md").read_text(encoding="utf-8"))
         print(f"  {alias:10s} → {d}")
@@ -431,12 +493,28 @@ def cmd_list(_):
 def _versions(rel: str) -> list[dict]:
     """법령 파일의 모든 공포본을 (commit, 공포일, 시행일)로. 최신 공포순."""
     out = []
-    for line in git("log", "--format=%H", "--", rel).split():
-        try:
-            fm = frontmatter(git("show", f"{line}:{rel}"))
-        except subprocess.CalledProcessError:
+    commits = git("log", "--format=%H", "--", rel).split()
+    for commit, text in zip(commits, _read_blobs([f"{c}:{rel}" for c in commits])):
+        if text is not None:
+            fm = frontmatter(text)
+            out.append({"commit": commit, "공포": fm.get("공포일자", ""), "시행": fm.get("시행일자", "")})
+    return out
+
+
+def _read_blobs(specs: list[str]) -> list[str | None]:
+    """'커밋:경로' 여러 개를 git 한 번으로 읽는다. 그 커밋에 파일이 없으면 None."""
+    raw = subprocess.run(["git", "-C", str(REPO), "cat-file", "--batch"], input="".join(f"{s}\n" for s in specs).encode(),
+                         capture_output=True, check=True).stdout
+    out, pos = [], 0
+    for _ in specs:
+        end = raw.index(b"\n", pos)
+        head, pos = raw[pos:end], end + 1
+        if head.endswith(b" missing"):
+            out.append(None)
             continue
-        out.append({"commit": line, "공포": fm.get("공포일자", ""), "시행": fm.get("시행일자", "")})
+        size = int(head.rsplit(b" ", 1)[1])
+        out.append(raw[pos:pos + size].decode("utf-8").replace("\r\n", "\n"))
+        pos += size + 1  # 내용 뒤의 줄바꿈
     return out
 
 
@@ -546,7 +624,7 @@ def main():
     s = sub.add_parser("show", help="법령/조문 조회")
     s.add_argument("name"); s.add_argument("--kind", default="법률", choices=KINDS)
     s.add_argument("--jo", type=jo_arg, help="조문 번호 (예: 21, 제21조, 21의3). " + JO_FORMS)
-    s.add_argument("--as-of", dest="as_of", metavar="YYYY-MM-DD",
+    s.add_argument("--as-of", dest="as_of", type=date_arg, metavar="YYYY-MM-DD",
                    help="그 날짜에 시행 중이던 버전 조회 (기본: 최신 공포본, 시행 전이면 경고)")
     s.add_argument("--limit", type=int, default=3000)
     s.set_defaults(func=cmd_show)
@@ -557,12 +635,12 @@ def main():
 
     s = sub.add_parser("diff", help="개정 diff")
     s.add_argument("name"); s.add_argument("--kind", default="법률", choices=KINDS)
-    s.add_argument("--at", help="특정 개정일 YYYY-MM-DD")
+    s.add_argument("--at", type=date_arg, metavar="YYYY-MM-DD", help="특정 개정일")
     s.set_defaults(func=cmd_diff)
 
     s = sub.add_parser("analyze", help="개정 조문별 신설/삭제/개정 구조화(P3)")
     s.add_argument("name"); s.add_argument("--kind", default="법률", choices=KINDS)
-    s.add_argument("--at", help="특정 개정일 YYYY-MM-DD (기본: 최신 개정)")
+    s.add_argument("--at", type=date_arg, metavar="YYYY-MM-DD", help="특정 개정일 (기본: 최신 개정)")
     s.add_argument("--detail", type=int, default=0, help="개정 조문 상세 N건 표시")
     s.set_defaults(func=cmd_analyze)
 
