@@ -2,12 +2,15 @@
 
 실행: python3 -m unittest discover -s tests
 """
+import contextlib
+import io
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 TOOLS = Path(__file__).resolve().parent.parent / "tools"
 sys.path.insert(0, str(TOOLS))
@@ -151,6 +154,28 @@ class Cli(unittest.TestCase):
         self.assertNotIn("시행 전", show("32의2", "2027-07-01"))
         self.assertNotIn("시행 전", show("2", "2026-12-29"))
 
+    def test_bad_date_is_rejected(self):
+        for day in ("2026-1-5", "20260105", "오늘", "2026-02-30", ""):
+            for cmd in (["show", "개인정보보호법", "--as-of"], ["diff", "개인정보보호법", "--at"], ["analyze", "개인정보보호법", "--at"]):
+                with self.subTest(day=day, cmd=cmd[0]):
+                    err = io.StringIO()
+                    with mock.patch.object(sys, "argv", ["legalize.py", "--no-sync", *cmd, day]), \
+                            contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as e:
+                        legalize.main()
+                    self.assertEqual(e.exception.code, 2)
+                    self.assertIn("날짜 형식 오류", err.getvalue())
+
+    def test_versions_skip_commit_that_removed_the_file(self):
+        rel = "kr/폐지법/법률.md"
+        self.commit(rel, OLD, "2025-04-01")
+        (self.repo / rel).unlink()
+        self.git("add", ".")
+        self.git("commit", "-m", "삭제")
+        self.commit(rel, NEW, "2026-03-10")
+        with mock.patch.object(legalize, "REPO", self.repo):
+            self.assertEqual([(v["공포"], v["시행"]) for v in legalize._versions(rel)],
+                             [("2026-03-10", "2026-09-11"), ("2025-04-01", "2025-10-02")])
+
     def test_show_deleted_vs_missing(self):
         out = self.run_cli("show", "개인정보보호법", "--jo", "8", "--as-of", "2026-12-29")
         self.assertIn("삭제된 조문", out)
@@ -206,6 +231,48 @@ class Pending(unittest.TestCase):
         t = law("부칙 <제1호,2024.1.23>\n\n이 법은 공포한 날부터 시행한다. 다만, 제3조의 개정규정은 법률 제19234호 개인정보 보호법 "
                 "일부개정법률 부칙 제1조제2호에 따른 시행일부터 시행한다.")
         self.assertEqual(self.pend(t, "2026-12-29"), [(["제3조"], None)])
+
+
+class Resolve(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        for d in ("정보통신기반보호법", "전기통신사업법"):
+            (Path(tmp.name) / "kr" / d).mkdir(parents=True)
+        p = mock.patch.object(legalize, "REPO", Path(tmp.name))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_names(self):
+        for name, want in {
+            "개인정보보호법": "개인정보보호법",
+            "개인정보 보호법": "개인정보보호법",
+            "정보통신망법": "정보통신망이용촉진및정보보호등에관한법률",
+            "신용정보": "신용정보의이용및보호에관한법률",  # 하나로 좁혀지는 이름 일부
+            "기반보호법": "정보통신기반보호법",
+            "금융실명법": "금융실명거래및비밀보장에관한법률",
+            "여전법": "여신전문금융업법",
+            "클라우드법": "클라우드컴퓨팅발전및이용자보호에관한법률",
+            "전기통신사업법": "전기통신사업법",  # 대상 목록에 없어도 정식명이면 된다
+        }.items():
+            with self.subTest(name=name):
+                self.assertEqual(legalize.resolve(name), want)
+
+    def test_ambiguous_name_lists_candidates(self):
+        with self.assertRaises(SystemExit) as e:
+            legalize.resolve("정보")
+        self.assertIn("모호함", str(e.exception))
+        for law_name in ("정보통신망법", "신용정보법", "개인정보보호법"):
+            self.assertIn(law_name, str(e.exception))
+
+    def test_unknown_name(self):
+        with self.assertRaises(SystemExit) as e:
+            legalize.resolve("전기통신")
+        self.assertIn("찾지 못함", str(e.exception))
+        self.assertIn("전기통신사업법", str(e.exception))  # 제안만 하고 고르지는 않는다
+        for name in ("", " ", ".", ".."):
+            with self.subTest(name=name), self.assertRaises(SystemExit):
+                legalize.resolve(name)
 
 
 class Units(unittest.TestCase):

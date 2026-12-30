@@ -50,7 +50,7 @@ ln -s "$PWD/skills/kb-table-verify" ~/.claude/skills/kb-table-verify            
 echo "export COMPLIANCE_AI_HOME=\"$PWD\"" >> ~/.zshrc && source ~/.zshrc                              # 스킬이 저장소 도구를 찾는 경로 (bash면 ~/.bashrc)
 ```
 > 스킬은 홈에 심볼릭 링크로 등록되므로 **어느 디렉터리에서 `claude`를 열어도** `/legal-answer`를 쓸 수 있습니다.
-> 스킬은 `COMPLIANCE_AI_HOME`로 저장소의 도구를 절대경로 호출합니다. 위 `echo` 줄이 clone 위치를 영구 등록하며, 미설정 시에는 `~/workspace/law-assist`를 가정합니다.
+> 스킬은 `COMPLIANCE_AI_HOME`로 저장소의 도구를 절대경로 호출합니다. 위 `echo` 줄이 clone 위치를 영구 등록하며, 미설정 시에는 스킬 링크의 실제 위치에서 저장소를 찾습니다.
 
 ### STEP 2. 법령 데이터 받기 (legalize-kr)
 개정이력·diff 기능(P3)에 쓰이는 데이터입니다. 약 1GB(전체 Git 히스토리, 2026-11 기준)입니다.
@@ -74,7 +74,7 @@ git clone https://github.com/legalize-kr/legalize-kr vendor/legalize-kr
    claude mcp list      # korean-law 가 ✓ 인지 확인
    ```
    MCP 서버를 따로 띄울 필요는 없습니다 — `claude`가 [.mcp.json](.mcp.json)을 읽어 `npx`로 로컬에서 자동 실행·종료합니다(그래서 Node.js 필요).
-> MCP 없이도 STEP 2의 `legalize.py`로 대상 5법 조회는 가능합니다. MCP는 별표·판례·행정규칙 등 커버리지를 넓혀 줍니다. 설정 상세는 [docs/02-mcp-setup.md](docs/02-mcp-setup.md)를 참고해 주세요.
+> MCP 없이도 STEP 2의 `legalize.py`로 대상 법률 조회는 가능합니다. MCP는 별표·판례·행정규칙 등 커버리지를 넓혀 줍니다. 설정 상세는 [docs/02-mcp-setup.md](docs/02-mcp-setup.md)를 참고해 주세요.
 
 ### STEP 4. 질문하기 (기본 사용)
 대화형 `claude`에서 **/legal-answer** 스킬로 질문하시면 됩니다. 스킬이 근거 조회·검증·표준 형식을 강제합니다.

@@ -305,9 +305,9 @@ def main():
     s.add_argument("-o", "--out"); s.add_argument("--force", action="store_true", help="있는 파일 덮어쓰기")
     s.set_defaults(func=cmd_export)
     s = sub.add_parser("verify", help="인용문을 원문과 대조")
-    s.add_argument("--as-of", default=legalize.TODAY, metavar="YYYY-MM-DD"); s.set_defaults(func=cmd_verify)
+    s.add_argument("--as-of", type=legalize.date_arg, default=legalize.TODAY, metavar="YYYY-MM-DD"); s.set_defaults(func=cmd_verify)
     s = sub.add_parser("index", help="점검 항목·근거 원문을 RAG 컬렉션에 넣기(전체 재생성)")
-    s.add_argument("--as-of", default=legalize.TODAY, metavar="YYYY-MM-DD"); s.set_defaults(func=cmd_index)
+    s.add_argument("--as-of", type=legalize.date_arg, default=legalize.TODAY, metavar="YYYY-MM-DD"); s.set_defaults(func=cmd_index)
 
     a = ap.parse_args()
     if a.cmd in ("verify", "index") and not a.no_sync:

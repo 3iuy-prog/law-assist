@@ -1,6 +1,6 @@
 ---
 name: legal-answer
-description: 법률/컴플라이언스 질의에 표준 형식으로 답한다. 조·항·호 원문 인용, 개정일, 크로스매핑, 환각 검증, 참고용 고지를 강제한다. 대상 법률(전자금융거래법·정보통신망법·신용정보법·개인정보보호법·위치정보법·안전성확보조치·기반시설 점검기준·ISMS-P) 관련 질문에 답하거나 MCP 조회 결과를 정리할 때 사용.
+description: 법률/컴플라이언스 질의에 표준 형식으로 답한다. 조·항·호 원문 인용, 개정일, 크로스매핑, 환각 검증, 참고용 고지를 강제한다. 대상 법률(전자금융거래법·정보통신망법·신용정보법·개인정보보호법·위치정보법·정보통신기반보호법·전자서명법·금융실명법·클라우드컴퓨팅법·여신전문금융업법·안전성확보조치·기반시설 점검기준·ISMS-P) 관련 질문에 답하거나 MCP 조회 결과를 정리할 때 사용.
 ---
 
 # legal-answer — 표준 법률 답변 스킬
@@ -10,11 +10,11 @@ description: 법률/컴플라이언스 질의에 표준 형식으로 답한다. 
 ## 도구 위치 (cwd 무관)
 
 이 스킬은 홈(`~/.claude/skills/legal-answer` → 저장소 `skills/legal-answer` 심볼릭 링크)에 등록돼 어느 디렉터리에서든 쓰인다.
-로컬 도구(`legalize.py` `crossmap.py` `rag.py` `kb_add.py`)는 law-assist 저장소에 있고 `__file__` 기준으로 데이터를 찾으므로 **어디서 실행하든 절대경로로 호출**하면 된다.
+로컬 도구(`legalize.py` `crossmap.py` `rag.py` `kb_add.py`)는 이 스킬이 들어 있는 저장소에 있고 `__file__` 기준으로 데이터를 찾으므로 **어디서 실행하든 절대경로로 호출**하면 된다.
 
-- 저장소 루트 = 환경변수 `COMPLIANCE_AI_HOME`. 미설정이면 `$HOME/workspace/law-assist`.
+- 저장소 루트 = 환경변수 `COMPLIANCE_AI_HOME`. 미설정이면 스킬 링크의 실제 위치에서 찾는다(폴더 이름·위치 무관).
 - Bash 호출 간 셸 변수가 유지되지 않으므로 **도구 명령마다 앞에** 다음을 붙인다:
-  `COMPLIANCE_AI_HOME="${COMPLIANCE_AI_HOME:-$HOME/workspace/law-assist}"; python3 "$COMPLIANCE_AI_HOME/tools/legalize.py" show 개인정보보호법 --jo 29`
+  `COMPLIANCE_AI_HOME="${COMPLIANCE_AI_HOME:-$(cd -P "$HOME/.claude/skills/legal-answer" && cd ../.. && pwd)}"; python3 "$COMPLIANCE_AI_HOME/tools/legalize.py" show 개인정보보호법 --jo 29`
 - 아래 본문의 `python3 "$COMPLIANCE_AI_HOME/tools/…"` 표기는 모두 이 프리픽스를 전제로 한다.
 - 저장소 경로가 없으면 로컬 도구 대신 법령 MCP만 쓰고, 그것도 없으면 "미확인".
 
@@ -28,7 +28,7 @@ description: 법률/컴플라이언스 질의에 표준 형식으로 답한다. 
 
 2. **원문 조회 (필수)** — 답하기 전 근거를 실제로 조회한다. 기억으로 조문을 쓰지 않는다.
    - L1 법령 / L2 행정규칙: 법령 MCP(`korean-law-mcp`)로 조·항·호 조회. MCP 없으면 아래 로컬 도구 사용.
-   - **로컬 대안(법령 원문)**: `python3 "$COMPLIANCE_AI_HOME/tools/legalize.py" show <법령> --jo <N>` (대상 5법). MCP·legalize 둘 다 없으면 "미확인".
+   - **로컬 대안(법령 원문)**: `python3 "$COMPLIANCE_AI_HOME/tools/legalize.py" show <법령> --jo <N>` (대상 법률은 `list`로 확인. 그 밖의 법률도 정식명으로 조회된다). "법령 이름이 모호함"이 나오면 후보 중 질의에 맞는 이름으로 다시 조회한다. MCP·legalize 둘 다 없으면 "미확인".
    - L3 인증기준/점검항목: 정형화 데이터 `python3 "$COMPLIANCE_AI_HOME/tools/crossmap.py" isms <코드>` +
      원문 상세는 RAG `python3 "$COMPLIANCE_AI_HOME/tools/rag.py" search "<질의>" --collection <isms 등> -k 5`.
    - 조회 실패 시 → 해당 부분을 **"미확인"**으로 표기하고 단정하지 않는다.
@@ -45,6 +45,7 @@ description: 법률/컴플라이언스 질의에 표준 형식으로 답한다. 
   "변경 요약 + 영향 통제항목(crossmap 역매핑) + 대응 체크리스트"로 가공한다.
   영향 항목은 **개정된 조문마다** `crossmap.py by-law <법령> --jo <N>`으로 뽑는다 — 자동 추출 관계로 인증기준 항목과 **그 조문을 받는 시행령 조문**을 빠짐없이 볼 수 있다(RAG 검색으로 찾지 말 것: 상위 몇 개만 나온다).
   **고시(행정규칙) 개정**은 legalize-kr에 없어 `history`/`analyze`를 쓸 수 없다 → 법령 MCP로 현행 고시 원문과 부칙(조문별 시행일)을 조회하고, 최신 안내서(RAG)의 제·개정 이력·신구 비교로 변경 조문을 확인한다. 조문별 시행일이 다르면(예: 안전성확보조치 기준 제2026-9호의 제15조제5호·제18조는 2027-01-01 시행) 나눠 표기한다.
+  시행령 관계 추출은 5법(전자금융거래법·정보통신망법·신용정보법·개인정보보호법·위치정보법)만 대상이다. 다른 법률에서 `by-law`가 "없음"이면 관계가 없다는 뜻이 아니라 추출하지 않은 것이므로 시행령 원문을 `show --kind 시행령`으로 확인한다.
   시행령 관계의 [대통령령 위임]/[근거]/[참조]는 문장 패턴 추정이다 — 영향 범위 판단에 쓰되, 답변에 인용할 때는 그 시행령 조문 원문을 `legalize.py show <법령> --kind 시행령 --jo <N>`으로 확인한다.
   `--detail N`은 개정 조문 N개의 항·호·목별 구/신 문구를 보여 준다(나머지가 있으면 건수를 알린다). `□ 문구 변경 없음`은 연혁 표시·공백만 달라진 조문이므로 개정 내용으로 쓰지 않는다.
   ⚠️ `analyze`는 변경 위치를 찾는 용도다. 항(項)·호(號) 번호를 답변에 쓰려면 그 조문 원문을 `show`로 조회한 뒤에만 쓴다.

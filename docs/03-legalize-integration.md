@@ -18,6 +18,7 @@ git clone https://github.com/legalize-kr/legalize-kr vendor/legalize-kr   # 약 
 [tools/legalize.py](../tools/legalize.py)는 매 실행 시 원격(origin) 최신 여부를 확인하고 뒤처져 있으면 자동으로 맞춘다.
 - 확인은 **성공 기준 하루 1회**로 제한(`.git/legalize_sync_ok` 시각 기준). 받기 제한 시간은 10분(`FETCH_TIMEOUT_SEC`)이다. 즉시 갱신은 `python3 tools/legalize.py sync`, 생략은 `--no-sync`.
 - 업스트림이 이력 백필로 **force-push**되는 경우가 있어 pull 대신 `fetch + reset --hard`를 쓴다. 따라서 갱신 후 과거 커밋 해시가 달라질 수 있다(`history`/`diff` 결과의 해시를 영구 참조로 쓰지 말 것).
+- 동기화 뒤 이력 조회용 **경로 색인**(`git commit-graph --changed-paths`)이 없으면 만든다. 처음과 새 개정을 받은 뒤에만 실행된다. 색인이 없으면 법령 하나의 이력을 볼 때마다 커밋 10만여 개를 훑어 3~20초가 걸린다. `--no-sync`로만 쓰면 색인도 만들지 않으므로 처음 한 번은 `sync`를 실행한다.
 - vendor 저장소에 로컬 수정이 있으면 자동 동기화를 건너뛰고 경고만 낸다. 오프라인이거나 시간을 넘기면 경고 후 로컬본으로 진행하고, `show` 결과에 로컬본 기준일을 표시한다. 실패는 확인한 것으로 치지 않으므로 다음 실행에서 다시 시도한다.
 
 ## 저장소 구조
@@ -36,6 +37,19 @@ git clone https://github.com/legalize-kr/legalize-kr vendor/legalize-kr   # 약 
 | 개인정보보호법 | 개인정보보호법 | 법률, 시행령 |
 | 위치정보법 | 위치정보의보호및이용등에관한법률 | 법률, 시행령 |
 
+### 추가 조회 법률 (`EXTRA_LAWS`)
+원문 조회·개정이력·개정 분석만 지원한다. 시행령 관계 추출([06-relations.md](06-relations.md))은 위 5법만 대상이다.
+
+| 별칭 | 디렉토리 | 보유 구분 |
+|---|---|---|
+| 정보통신기반보호법 | 정보통신기반보호법 | 법률, 시행령, 시행규칙 |
+| 전자서명법 | 전자서명법 | 법률, 시행령, 시행규칙 |
+| 금융실명법 | 금융실명거래및비밀보장에관한법률 | 법률, 시행령, 시행규칙 |
+| 클라우드컴퓨팅법(클라우드법) | 클라우드컴퓨팅발전및이용자보호에관한법률 | 법률, 시행령, 시행규칙 |
+| 여신전문금융업법(여전법) | 여신전문금융업법 | 법률, 시행령, 시행규칙 |
+
+그 밖의 법률도 정식명(띄어쓰기 무관)으로 조회된다. 이름 일부가 대상 법률 여럿에 걸리면(예: "정보") 고르지 않고 후보를 보여 준다.
+
 ## 헬퍼 CLI — [tools/legalize.py](../tools/legalize.py)
 외부 의존 없음(Python stdlib + git).
 
@@ -43,6 +57,7 @@ git clone https://github.com/legalize-kr/legalize-kr vendor/legalize-kr   # 약 
 python3 tools/legalize.py list                          # 대상 법률 + 시행일/상태
 python3 tools/legalize.py show 개인정보보호법 --jo 21     # 특정 조문 원문 추출
 python3 tools/legalize.py show 전자금융거래법 --kind 시행령
+python3 tools/legalize.py show 개인정보보호법 --jo 29 --as-of 2026-01-05   # 날짜는 YYYY-MM-DD만 받는다(아니면 종료 코드 2)
 python3 tools/legalize.py history 개인정보보호법          # 개정이력(커밋=개정)
 python3 tools/legalize.py diff 개인정보보호법 --at 2026-03-10   # 해당 개정 변경분
 python3 tools/legalize.py diff 개인정보보호법             # 최근 두 개정 비교
