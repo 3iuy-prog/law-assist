@@ -60,6 +60,11 @@ git clone https://github.com/legalize-kr/legalize-kr vendor/legalize-kr
 > `vendor/`는 용량이 커서 커밋되지 않습니다. 각자 clone 해 주세요.
 > 이후 최신화는 자동입니다 — `legalize.py`가 실행할 때마다 원격 최신 여부를 확인해 맞춥니다(하루 1회, 즉시 갱신은 `python3 tools/legalize.py sync`).
 
+고시 신구대조표까지 만들려면 행정규칙 저장소(약 1.2GB)도 받습니다(선택, [docs/08](docs/08-compare-table.md)).
+```bash
+git clone --no-checkout https://github.com/legalize-kr/admrule-kr vendor/admrule-kr
+```
+
 ### STEP 3. 법령 MCP 연결 (실시간 원문 조회)
 1. [법제처 Open API](https://open.law.go.kr/LSO/openApi/guideList.do)에서 회원가입 후 인증키(OC)를 발급받습니다.
 2. 키를 환경변수로 등록합니다.

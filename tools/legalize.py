@@ -269,27 +269,34 @@ _TERM = r"((?:\d+\s*(?:년|개월|월|일)\s*)+)"  # '6개월', '1년 6개월'
 
 
 def _after(base: datetime.date, term: str) -> datetime.date:
-    """'공포 후 N개월이 경과한 날' = 기간 만료일의 다음 날 (2026-03-10 공포 + 6개월 → 2026-09-11)."""
+    """'공포 후 N개월이 경과한 날' = 기간 만료일의 다음 날 (2026-03-10 공포 + 6개월 → 2026-09-11).
+
+    공포일을 빼고 다음 날부터 역(曆)으로 센다(행정기본법 제7조, 민법 제160조). 월말 공포가 갈린다:
+    2021-11-30 + 6개월은 12월 1일부터 세므로 5월 31일에 끝나고 2022-06-01에 시행한다.
+    """
     n = {u: int(v) for v, u in re.findall(r"(\d+)\s*(년|개월|월|일)", term)}
-    y, m = divmod(base.year * 12 + base.month - 1 + n.get("년", 0) * 12 + n.get("개월", 0) + n.get("월", 0), 12)
-    day = min(base.day, calendar.monthrange(y, m + 1)[1])
-    return datetime.date(y, m + 1, day) + datetime.timedelta(days=n.get("일", 0) + 1)
+    start = base + datetime.timedelta(days=1)
+    y, m = divmod(start.year * 12 + start.month - 1 + n.get("년", 0) * 12 + n.get("개월", 0) + n.get("월", 0), 12)
+    last = calendar.monthrange(y, m + 1)[1]
+    # 마지막 달에 해당일이 없으면 그 달 말일에 끝난다
+    day = datetime.date(y, m + 1, start.day) if start.day <= last else datetime.date(y, m + 1, last) + datetime.timedelta(days=1)
+    return day + datetime.timedelta(days=n.get("일", 0))
 
 
 def _effective(clause: str, base: datetime.date) -> tuple[str, str] | None:
     """시행일 문구 → (이른 날, 늦은 날). 대통령령에 맡긴 범위가 아니면 둘이 같다. 판정 불가면 None."""
-    m = re.search(r"(\d{4})년\s*(\d{1,2})월\s*(\d{1,2})일(?:부터|\s*$)", clause)
+    m = re.search(r"(\d{4})[년.]\s*(\d{1,2})[월.]\s*(\d{1,2})[일.]\s*(?:부터|$)", clause)
     if m:
         d = datetime.date(*map(int, m.groups())).isoformat()
         return d, d
-    m = re.search(rf"공포\s*후\s*{_TERM}이\s*(?:경과한|지난)\s*날", clause)
+    m = re.search(rf"(?:공포|고시|발령)(?:한\s*날부터|일부터|일로부터)?\s*후?\s*{_TERM}이\s*(?:경과한|지난)\s*날", clause)
     lo = _after(base, m.group(1)).isoformat() if m else base.isoformat()
-    if "대통령령으로 정하는 날" in clause:  # 실제 날짜는 대통령령에 있고, 부칙으로는 범위만 안다
+    if re.search(r"대통령령(?:으로|이)\s*정하는\s*날", clause):  # 실제 날짜는 대통령령에 있고, 부칙으로는 범위만 안다
         r = re.search(rf"{_TERM}[이을]\s*(?:넘지|초과하지)", clause)
         return (lo, _after(base, r.group(1)).isoformat()) if r else None
     if m:
         return lo, lo
-    if re.search(r"공포한\s*날", clause):
+    if re.search(r"(?:공포|고시|발령)한\s*날(?!이\s*속하는)", clause):
         return base.isoformat(), base.isoformat()
     return None
 
@@ -310,7 +317,8 @@ def pending_provisions(text: str, as_of: str) -> list[dict]:
     공포본에는 아직 시행되지 않은 부분도 함께 담겨 있으므로 부칙을 읽어 가려낸다.
       1) 부칙 단서: "다만, 제N조의 개정규정은 …부터 시행한다" (각 호로 나열한 형태 포함)
       2) 앞서 공포된 개정의 시행일 자체가 as_of 이후인 경우: 그 공포일의 개정 표시가 있는 조문
-    반환: {articles, date(없으면 None), clause(부칙 원문), 공포}
+    반환: {articles, date(없으면 None), clause(부칙 원문), 공포, 번호(공포·발령번호, 없으면 ""),
+           타법(다른 법의 부칙인가)}
     """
     m = _ADDENDA_RE.search(text)
     if not m:
@@ -320,9 +328,11 @@ def pending_provisions(text: str, as_of: str) -> list[dict]:
     heads = list(_PROMULGATED_RE.finditer(addenda))
     for i, h in enumerate(heads):
         base = datetime.date(*map(int, h.groups()[1:]))
+        no = re.search(r"제\s*([\d-]+)\s*호", h.group(0)[h.group(0).rfind("<"):])
+        number = no.group(1).lstrip("0") if no else ""
         block = addenda[h.end(): heads[i + 1].start() if i + 1 < len(heads) else len(addenda)]
         block = re.split(r"^\s*제2조(?:의\d+)?\s*\(", block, maxsplit=1, flags=re.M)[0]
-        s = re.search(r"이\s*(?:법|영|규칙)은.*?시행한다\.?", block, re.S)
+        s = re.search(r"이\s*(?:(?:법|영|규칙|규정|세칙|기준|훈령|지침)은|(?:고시|예규)는).*?시행한다\.?", block, re.S)
         if not s:
             continue
 
@@ -331,7 +341,7 @@ def pending_provisions(text: str, as_of: str) -> list[dict]:
                 return  # 이미 시행
             date = eff[0] if eff and eff[0] == eff[1] else None  # 범위로만 정해졌으면 날짜를 단정하지 않는다
             out.append({"articles": names, "date": date,
-                        "clause": " ".join(clause.split()), "공포": base.isoformat()})
+                        "clause": " ".join(clause.split()), "공포": base.isoformat(), "번호": number, "타법": bool(h.group(1))})
 
         main = _effective(s.group(0), base)
         if main and main[1] > as_of:
@@ -344,11 +354,11 @@ def pending_provisions(text: str, as_of: str) -> list[dict]:
         t = re.match(r"\s*다만,?\s*(.*?시행한다)", block[s.end():], re.S)
         if not t:
             continue
-        if re.search(r"(?:각|해당)\s*호", t.group(1)):
+        if re.search(r"(?:각|해당)\s*호(?!\s*외)", t.group(1)):
             items = re.split(r"^\s*\d+\\?\.\s+", block[s.end() + t.end():], flags=re.M)[1:]
             clauses = [re.split(r"^\s*(?:제\d+조(?:의\d+)?\s*\(|[②-⑳])", x, maxsplit=1, flags=re.M)[0] for x in items]
         else:
-            clauses = re.split(r"(?<=시행하고),?|(?<=시행하며),?", t.group(1))
+            clauses = re.split(r"(?<=시행하고),?|(?<=시행하며),?|(?<=시작하고),?|(?<=[날일]부터),(?=\s*(?:제\d|별표|별지|법률|대통령령))", t.group(1))
         for c in clauses:
             names = _clause_articles(c, known)
             if names or "별표" in c or "별지" in c:
@@ -403,19 +413,19 @@ def _units(article: str) -> dict[str, str]:
 
 
 def _plain(s: str) -> str:
-    """개정 연혁 표시(<개정 …>, [본조신설 …])와 공백을 뺀 실제 문구."""
-    return re.sub(r"\s+", "", re.sub(r"<[^<>]*\d{4}\.[^<>]*>|\[[^\[\]]*\d{4}\.[^\[\]]*\]", "", s))
+    """개정 연혁 표시(<개정 …>, [본조신설 …])를 뺀 실제 문구. 띄어쓰기도 개정 대상이므로 남긴다."""
+    return re.sub(r"\s+", " ", re.sub(r"<[^<>]*\d{4}\.[^<>]*>|\[[^\[\]]*\d{4}\.[^\[\]]*\]", "", s)).strip()
 
 
 def diff_units(old: str, new: str) -> list[tuple[str, str, str, str]]:
-    """바뀐 항·호·목 [(신설|삭제|개정, 위치, 구 문구, 신 문구)]. 연혁 표시·공백만 바뀐 것은 뺀다."""
+    """바뀐 항·호·목 [(신설|삭제|개정, 위치, 구 문구, 신 문구)]. 연혁 표시만 바뀐 것은 뺀다."""
     a, b = _units(old), _units(new)
     out = []
     for k in [*b, *(k for k in a if k not in b)]:
         o, n = a.get(k, ""), b.get(k, "")
         if _plain(o) == _plain(n):
             continue
-        gone = not n or re.fullmatch(r"(?:\*\*[^*]+\*\*|[\d가-힣]+\\?\.)?삭제", _plain(n))
+        gone = not n or re.fullmatch(r"(?:\*\*[^*]+\*\*|[\d가-힣]+\\?\.)?\s*삭제", _plain(n))
         out.append(("신설" if not o else "삭제" if gone else "개정", k, o, n))
     return out
 
@@ -465,7 +475,7 @@ def cmd_analyze(a):
     if changed:
         print(f"■ 개정 조문: {', '.join(changed)}")
     if cosmetic:
-        print(f"□ 문구 변경 없음(연혁 표시·공백만 다름): {', '.join(cosmetic)}")
+        print(f"□ 문구 변경 없음(연혁 표시만 다름): {', '.join(cosmetic)}")
     if a.detail and changed:
         print("\n--- 개정 조문 변경 상세 (항·호·목 단위) ---")
         for k in changed[: a.detail]:
@@ -505,8 +515,13 @@ def _read_blobs(specs: list[str]) -> list[str | None]:
     """'커밋:경로' 여러 개를 git 한 번으로 읽는다. 그 커밋에 파일이 없으면 None."""
     raw = subprocess.run(["git", "-C", str(REPO), "cat-file", "--batch"], input="".join(f"{s}\n" for s in specs).encode(),
                          capture_output=True, check=True).stdout
+    return parse_batch(raw, len(specs))
+
+
+def parse_batch(raw: bytes, count: int) -> list[str | None]:
+    """git cat-file --batch 출력 → 파일 내용들. 없는 객체는 None."""
     out, pos = [], 0
-    for _ in specs:
+    for _ in range(count):
         end = raw.index(b"\n", pos)
         head, pos = raw[pos:end], end + 1
         if head.endswith(b" missing"):

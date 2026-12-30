@@ -28,6 +28,7 @@ data/third_party_src/금감원_*.txt
 
 # legalize-kr 서브클론 (필요 시 별도 clone)
 vendor/legalize-kr/
+vendor/admrule-kr/
 
 # OS / 에디터
 .DS_Store
