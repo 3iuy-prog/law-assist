@@ -20,6 +20,7 @@
   python tools/rag.py show --collection isms --page 146                  # 페이지 원문
   python tools/rag.py list
   python tools/rag.py drop --collection isms
+  python tools/rag.py server [status|stop]                               # 켜 둔 임베딩 모델(tools/embed_server.py)
 
 의존: pypdf(PDF), sentence-transformers(선택·의미검색). 둘 다 없으면 txt/md + TF-IDF.
 """
@@ -243,6 +244,17 @@ def dense_encode(texts: list[str], model_name: str, show_progress: bool = False)
     return np.asarray(emb, dtype=np.float32)
 
 
+def query_encode(texts: list[str], model_name: str):
+    """질의 임베딩. 모델을 켜 둔 프로세스(embed_server)에 맡기고, 안 되면 이 프로세스에서 직접 한다."""
+    if model_name not in _MODELS:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import embed_server
+        emb = embed_server.encode(texts, model_name)
+        if emb is not None:
+            return emb
+    return dense_encode(texts, model_name)
+
+
 # ---------- 컬렉션 IO ----------
 def col_dir(name: str) -> Path:
     return KB / name
@@ -321,7 +333,7 @@ def _rank_dense(col: dict, query: str) -> list[tuple[float, int]]:
     import numpy as np
     if col["dense"] is None:
         col["dense"] = np.load(col["dense_path"])
-    q = dense_encode([query], col["meta"]["dense_model"])[0]
+    q = query_encode([query], col["meta"]["dense_model"])[0]
     sims = col["dense"] @ q
     order = np.argsort(-sims)
     return [(float(sims[i]), int(i)) for i in order]
@@ -450,7 +462,6 @@ def _append(a, new: list[dict]) -> dict:
 
 
 def cmd_search(a):
-    # 질의 여러 개를 한 프로세스에서 처리 — 임베딩 모델 로드(호출당 수 초)를 한 번만 한다
     col = load_collection(a.collection)
     mode = resolve_mode(col, a.mode)
     for qi, query in enumerate(a.query):
@@ -573,6 +584,20 @@ def cmd_drop(a):
         print(f"(없음: {a.collection})")
 
 
+def cmd_server(a):
+    import embed_server
+    if a.action == "stop":
+        n = embed_server.stop_all()
+        print(f"✅ 임베딩 모델 {n}개를 껐습니다." if n else "켜져 있는 임베딩 모델 없음")
+        return
+    on = embed_server.running()
+    for _, s, info in on:
+        print(f"켜짐: {s['model']} (PID {s['pid']}) — {info['uptime'] / 60:.0f}분째, 질의 {info['count']}건, "
+              f"더 쓰지 않으면 {info['left'] / 60:.0f}분 뒤 꺼짐")
+    if not on:
+        print("켜져 있는 임베딩 모델 없음 (의미검색을 하면 자동으로 켜짐)")
+
+
 def main():
     # Windows 콘솔(cp949)에서 이모지·특수문자 출력 시 UnicodeEncodeError 방지
     for s in (sys.stdout, sys.stderr):
@@ -591,7 +616,7 @@ def main():
     s.set_defaults(func=cmd_ingest)
 
     s = sub.add_parser("search", help="검색")
-    s.add_argument("query", nargs="+", help="질의(여러 개면 모델을 한 번만 로드해 차례로 검색)")
+    s.add_argument("query", nargs="+", help="질의(여러 개면 차례로 검색)")
     s.add_argument("--collection", required=True)
     s.add_argument("-k", type=int, default=5)
     s.add_argument("--brief", action="store_true", help="청크 앞 240자만(사람이 훑어볼 때). 기본은 전문")
@@ -614,6 +639,9 @@ def main():
 
     s = sub.add_parser("reindex", help="TF-IDF만 재생성(임베딩 유지, 토큰화 변경 반영용)")
     s.add_argument("--collection", required=True); s.set_defaults(func=cmd_reindex)
+
+    s = sub.add_parser("server", help="켜 둔 임베딩 모델 상태 보기·끄기")
+    s.add_argument("action", choices=["status", "stop"], nargs="?", default="status"); s.set_defaults(func=cmd_server)
 
     s = sub.add_parser("drop", help="컬렉션 삭제")
     s.add_argument("--collection", required=True); s.set_defaults(func=cmd_drop)
