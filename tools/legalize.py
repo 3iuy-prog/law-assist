@@ -22,6 +22,7 @@
 """
 from __future__ import annotations
 import argparse
+import calendar
 import datetime
 import re
 import subprocess
@@ -71,8 +72,8 @@ def law_path(name: str, kind: str) -> Path:
 
 def git(*args: str) -> str:
     return subprocess.run(
-        ["git", "-C", str(REPO), *args],
-        capture_output=True, text=True, check=True,
+        ["git", "-C", str(REPO), "-c", "core.quotepath=false", *args],
+        capture_output=True, encoding="utf-8", check=True,  # 시스템 인코딩(cp949)에 맡기면 한글 원문에서 실패한다
     ).stdout
 
 
@@ -80,7 +81,7 @@ def _git_try(*args: str, timeout: int | None = None) -> subprocess.CompletedProc
     """실패해도 예외를 던지지 않는 git 실행 (동기화 전용)."""
     return subprocess.run(
         ["git", "-C", str(REPO), *args],
-        capture_output=True, text=True, timeout=timeout,
+        capture_output=True, encoding="utf-8", errors="replace", timeout=timeout,
     )
 
 
@@ -165,39 +166,208 @@ def jo_arg(value: str) -> str:
         raise argparse.ArgumentTypeError(str(e)) from None
 
 
-def extract_article(text: str, jo: str) -> str | None:
-    """'제21조' 형태 조문 하나를 헤딩~다음 조문 직전까지 추출."""
-    jo = norm_jo(jo)
-    # 헤딩 라인 매칭 (##### 제21조 ...)
-    pat = re.compile(rf"^#+\s*{re.escape(jo)}\s*[\(（ ]", re.M)
-    m = pat.search(text)
-    if not m:
-        return None
-    start = m.start()
-    # 다음 '제N조' 헤딩 또는 장/절 헤딩까지
-    nxt = re.compile(r"^#+\s*(제\d+조|제\d+장|제\d+절|부칙)", re.M)
-    m2 = nxt.search(text, m.end())
-    return text[start: m2.start() if m2 else len(text)].strip()
+_ADDENDA_RE = re.compile(r"^#+\s*부칙", re.M)
+_HEAD_RE = re.compile(r"^#+[ \t]*(?:(제\d+조(?:의\d+)?)(?=[ \t(（]|$)|제\d+(?:편|장|절|관)(?:의\d+)?)", re.M)
+
+
+def _body(text: str) -> str:
+    """부칙을 뺀 본칙. 부칙이 마지막 조문에 붙으면 부칙만 늘어도 그 조문이 '개정'으로 잡힌다."""
+    m = _ADDENDA_RE.search(text)
+    return text[: m.start()] if m else text
 
 
 def extract_all_articles(text: str) -> dict[str, str]:
-    """조문 dict {제N조: 본문} 추출 (신설/삭제/개정 비교용)."""
-    heads = list(re.finditer(r"^#+\s*(제\d+조(?:의\d+)?)\s*[\(（ ]", text, re.M))
-    out = {}
+    """본칙의 조문 dict {제N조: 본문}. 삭제 조문('##### 제8조' + '삭제 <…>')도 담는다."""
+    body = _body(text)
+    heads = list(_HEAD_RE.finditer(body))
+    out: dict[str, str] = {}
     for i, h in enumerate(heads):
-        end = heads[i + 1].start() if i + 1 < len(heads) else len(text)
-        out[h.group(1)] = text[h.start():end].strip()
+        if h.group(1):  # 편·장·절·관 제목은 조문의 끝을 알리는 데만 쓴다
+            end = heads[i + 1].start() if i + 1 < len(heads) else len(body)
+            out.setdefault(h.group(1), body[h.start():end].strip())
+    return out
+
+
+def extract_article(text: str, jo: str) -> str | None:
+    """'제21조' 형태 조문 하나를 추출. 없으면 None."""
+    return extract_all_articles(text).get(norm_jo(jo))
+
+
+def is_deleted(article: str) -> bool:
+    """조문 전체가 삭제됐는지. 항·호 하나만 삭제된 것은 해당하지 않는다."""
+    return bool(re.fullmatch(r"#+[^\n]*\n\s*삭제\s*(?:<[^>]*>)?\s*", article + "\n"))
+
+
+# --- 조문별 시행일 (부칙) -------------------------------------------------
+_PROMULGATED_RE = re.compile(r"^(?:#+[ \t]*)?부칙[ \t]*(\(.*\))?[ \t]*<[^>\n]*?(\d{4})\.\s*(\d{1,2})\.\s*(\d{1,2})\.?>", re.M)
+_JO = r"제\d+조(?:의\d+)?"
+
+
+_TERM = r"((?:\d+\s*(?:년|개월|월|일)\s*)+)"  # '6개월', '1년 6개월'
+
+
+def _after(base: datetime.date, term: str) -> datetime.date:
+    """'공포 후 N개월이 경과한 날' = 기간 만료일의 다음 날 (2026-03-10 공포 + 6개월 → 2026-09-11)."""
+    n = {u: int(v) for v, u in re.findall(r"(\d+)\s*(년|개월|월|일)", term)}
+    y, m = divmod(base.year * 12 + base.month - 1 + n.get("년", 0) * 12 + n.get("개월", 0) + n.get("월", 0), 12)
+    day = min(base.day, calendar.monthrange(y, m + 1)[1])
+    return datetime.date(y, m + 1, day) + datetime.timedelta(days=n.get("일", 0) + 1)
+
+
+def _effective(clause: str, base: datetime.date) -> tuple[str, str] | None:
+    """시행일 문구 → (이른 날, 늦은 날). 대통령령에 맡긴 범위가 아니면 둘이 같다. 판정 불가면 None."""
+    m = re.search(r"(\d{4})년\s*(\d{1,2})월\s*(\d{1,2})일(?:부터|\s*$)", clause)
+    if m:
+        d = datetime.date(*map(int, m.groups())).isoformat()
+        return d, d
+    m = re.search(rf"공포\s*후\s*{_TERM}이\s*(?:경과한|지난)\s*날", clause)
+    lo = _after(base, m.group(1)).isoformat() if m else base.isoformat()
+    if "대통령령으로 정하는 날" in clause:  # 실제 날짜는 대통령령에 있고, 부칙으로는 범위만 안다
+        r = re.search(rf"{_TERM}[이을]\s*(?:넘지|초과하지)", clause)
+        return (lo, _after(base, r.group(1)).isoformat()) if r else None
+    if m:
+        return lo, lo
+    if re.search(r"공포한\s*날", clause):
+        return base.isoformat(), base.isoformat()
+    return None
+
+
+def _clause_articles(clause: str, known: list[str]) -> list[str]:
+    """부칙 단서가 가리키는 본칙 조문. '제23조부터 제25조까지'·'제29조 내지 제32조'는 펼친다."""
+    c = re.sub(r"\([^()]*\)|[「『][^」』]*[」』]\s*" + _JO + r"|부칙\s*" + _JO, " ", clause)
+    out = re.findall(_JO, c)
+    for a, b in re.findall(rf"({_JO})(?:부터|\s*내지)\s*({_JO})", c):
+        if a in known and b in known:
+            out += known[known.index(a): known.index(b) + 1]
+    return [k for k in known if k in out]
+
+
+def pending_provisions(text: str, as_of: str) -> list[dict]:
+    """이 공포본에 실려 있지만 as_of에는 시행 전이거나 시행일을 판정하지 못한 규정.
+
+    공포본에는 아직 시행되지 않은 부분도 함께 담겨 있으므로 부칙을 읽어 가려낸다.
+      1) 부칙 단서: "다만, 제N조의 개정규정은 …부터 시행한다" (각 호로 나열한 형태 포함)
+      2) 앞서 공포된 개정의 시행일 자체가 as_of 이후인 경우: 그 공포일의 개정 표시가 있는 조문
+    반환: {articles, date(없으면 None), clause(부칙 원문), 공포}
+    """
+    m = _ADDENDA_RE.search(text)
+    if not m:
+        return []
+    articles, addenda = extract_all_articles(text), text[m.start():]
+    known, out = list(articles), []
+    heads = list(_PROMULGATED_RE.finditer(addenda))
+    for i, h in enumerate(heads):
+        base = datetime.date(*map(int, h.groups()[1:]))
+        block = addenda[h.end(): heads[i + 1].start() if i + 1 < len(heads) else len(addenda)]
+        block = re.split(r"^\s*제2조(?:의\d+)?\s*\(", block, maxsplit=1, flags=re.M)[0]
+        s = re.search(r"이\s*(?:법|영|규칙)은.*?시행한다\.?", block, re.S)
+        if not s:
+            continue
+
+        def add(clause: str, names: list[str], eff: tuple[str, str] | None):
+            if eff and eff[1] <= as_of:
+                return  # 이미 시행
+            date = eff[0] if eff and eff[0] == eff[1] else None  # 범위로만 정해졌으면 날짜를 단정하지 않는다
+            out.append({"articles": names, "date": date,
+                        "clause": " ".join(clause.split()), "공포": base.isoformat()})
+
+        main = _effective(s.group(0), base)
+        if main and main[1] > as_of:
+            mark = re.compile(rf"[<\[][^>\]]*(?<!\d){base.year}\.\s*{base.month}\.\s*{base.day}(?!\d)[^>\]]*[>\]]")
+            names = [k for k, v in articles.items() if mark.search(v)]
+            if names:
+                add(s.group(0), names, main)
+        if h.group(1):  # 부칙(다른 법 이름): 단서의 조문 번호는 그 다른 법의 것이다
+            continue
+        t = re.match(r"\s*다만,?\s*(.*?시행한다)", block[s.end():], re.S)
+        if not t:
+            continue
+        if re.search(r"(?:각|해당)\s*호", t.group(1)):
+            items = re.split(r"^\s*\d+\\?\.\s+", block[s.end() + t.end():], flags=re.M)[1:]
+            clauses = [re.split(r"^\s*(?:제\d+조(?:의\d+)?\s*\(|[②-⑳])", x, maxsplit=1, flags=re.M)[0] for x in items]
+        else:
+            clauses = re.split(r"(?<=시행하고),?|(?<=시행하며),?", t.group(1))
+        for c in clauses:
+            names = _clause_articles(c, known)
+            if names or "별표" in c or "별지" in c:
+                add(c, names, _effective(c, base))
+    return out
+
+
+def pending_lines(text: str, as_of: str, jo: str | None = None) -> list[str]:
+    """시행 전 규정 경고문. jo를 주면 그 조문에 걸린 것만."""
+    out = []
+    for p in pending_provisions(text, as_of):
+        if jo and norm_jo(jo) not in p["articles"]:
+            continue
+        where = norm_jo(jo) if jo else (", ".join(p["articles"]) or "별표·별지")
+        if p["date"]:
+            out.append(f"  ⚠️ 일부 시행 전: {where} — {p['date']} 시행 예정 규정 포함 (기준일 {as_of} 현재 미적용)")
+        else:
+            out.append(f"  ⚠️ 시행일 확인 필요: {where} — 부칙만으로 시행일을 판정하지 못함")
+        out.append(f"     부칙({p['공포']} 공포): \"{p['clause']}\"")
+    return out
+
+
+# --- 조문 비교 (analyze) --------------------------------------------------
+_UNIT_RES = (
+    (1, re.compile(r"\*\*([①-⑳㉑-㉟]|<\d+>)\*\*")),
+    (2, re.compile(r"(\d+(?:의\d+)?)\\?\.(?=\s|$)")),
+    (3, re.compile(r"([가-힣](?:의\d+)?)\\?\.(?=\s|$)")),
+)
+
+
+def _units(article: str) -> dict[str, str]:
+    """조문을 제목/본문/항/호/목 단위로 나눈다. 예: {'제목':…, '본문':…, '① 제2호 가목':…}"""
+    head, _, body = article.partition("\n")
+    out, path, key = {"제목": head.lstrip("# ").strip()}, ["", "", ""], "본문"
+    for line in body.splitlines():
+        s = line.strip()
+        if not s:
+            continue
+        for level, rx in _UNIT_RES:
+            m = rx.match(s)
+            if m:
+                num, _, sub = m.group(1).partition("의")
+                name = (num, f"제{num}호", f"{num}목")[level - 1] + (f"의{sub}" if sub else "")
+                path[level - 1:] = [name] + [""] * (3 - level)
+                key = base = " ".join(x for x in path if x)
+                n = 2
+                while key in out:  # 같은 번호가 되풀이되면 덮어쓰지 않는다
+                    key, n = f"{base} ({n})", n + 1
+                break
+        out[key] = f"{out[key]}\n{s}" if key in out else s
+    return out
+
+
+def _plain(s: str) -> str:
+    """개정 연혁 표시(<개정 …>, [본조신설 …])와 공백을 뺀 실제 문구."""
+    return re.sub(r"\s+", "", re.sub(r"<[^<>]*\d{4}\.[^<>]*>|\[[^\[\]]*\d{4}\.[^\[\]]*\]", "", s))
+
+
+def diff_units(old: str, new: str) -> list[tuple[str, str, str, str]]:
+    """바뀐 항·호·목 [(신설|삭제|개정, 위치, 구 문구, 신 문구)]. 연혁 표시·공백만 바뀐 것은 뺀다."""
+    a, b = _units(old), _units(new)
+    out = []
+    for k in [*b, *(k for k in a if k not in b)]:
+        o, n = a.get(k, ""), b.get(k, "")
+        if _plain(o) == _plain(n):
+            continue
+        gone = not n or re.fullmatch(r"(?:\*\*[^*]+\*\*|[\d가-힣]+\\?\.)?삭제", _plain(n))
+        out.append(("신설" if not o else "삭제" if gone else "개정", k, o, n))
     return out
 
 
 def _commit_at(rel: str, at: str | None) -> tuple[str, str]:
     """(commit, 공포일자) 반환. at=None이면 최신 개정."""
     if at:
-        hs = git("log", "--format=%H|%ci", f"--since={at} 00:00",
-                 f"--until={at} 23:59", "--", rel).split()
+        # --since는 커밋 날짜가 섞인 이력에서 탐색을 일찍 멈춰 커밋을 놓친다 → 전체 이력에서 날짜를 직접 비교
+        hs = [ln.split("|")[0] for ln in git("log", "--format=%H|%cs", "--", rel).splitlines() if ln.endswith(f"|{at}")]
         if not hs:
             raise SystemExit(f"❌ {at}자 개정 커밋 없음. history로 날짜 확인.")
-        h, date = hs[0].split("|")[0], at
+        if len(hs) > 1:
+            print(f"⚠️ {at}자 개정이 {len(hs)}건 — 마지막 1건만 표시. history로 확인.", file=sys.stderr)
+        h, date = hs[0], at
     else:
         line = git("log", "--format=%H|%ci", "-1", "--", rel).strip()
         h, date = line.split("|")[0], line.split("|")[1][:10]
@@ -215,9 +385,14 @@ def cmd_analyze(a):
     except subprocess.CalledProcessError:
         old = ""  # 최초 제정
     A_old, A_new = extract_all_articles(old), extract_all_articles(new)
-    added = [k for k in A_new if k not in A_old]
-    removed = [k for k in A_old if k not in A_new]
-    changed = [k for k in A_new if k in A_old and A_new[k] != A_old[k]]
+    gone = {k for k in A_new if is_deleted(A_new[k])}
+    was_gone = {k for k in A_old if is_deleted(A_old[k])}
+    added = [k for k in A_new if k not in gone and (k not in A_old or k in was_gone)]
+    removed = [k for k in A_old if k not in was_gone and (k not in A_new or k in gone)]
+    both = [k for k in A_new if k in A_old and k not in gone | was_gone and A_new[k] != A_old[k]]
+    units = {k: diff_units(A_old[k], A_new[k]) for k in both}
+    changed = [k for k in both if units[k]]
+    cosmetic = [k for k in both if not units[k]]
 
     print(f"=== 개정 분석: {a.name} ({a.kind}) — {date} 개정 (커밋 {commit[:8]}) ===")
     print(f"신설 {len(added)} · 삭제 {len(removed)} · 개정 {len(changed)}\n")
@@ -227,15 +402,20 @@ def cmd_analyze(a):
         print(f"■ 삭제 조문: {', '.join(removed)}")
     if changed:
         print(f"■ 개정 조문: {', '.join(changed)}")
+    if cosmetic:
+        print(f"□ 문구 변경 없음(연혁 표시·공백만 다름): {', '.join(cosmetic)}")
     if a.detail and changed:
-        print("\n--- 개정 조문 변경 상세 (조항 단위) ---")
+        print("\n--- 개정 조문 변경 상세 (항·호·목 단위) ---")
         for k in changed[: a.detail]:
-            old_paras = set(re.findall(r"\*\*[①-⑳]\*\*.*", A_old[k]))
-            new_paras = re.findall(r"\*\*[①-⑳]\*\*.*", A_new[k])
             print(f"\n[{k}]")
-            for para in new_paras:
-                if para not in old_paras:
-                    print(f"  + {para[:120]}")
+            for how, where, o, n in units[k]:
+                print(f"  {how} {where}")
+                if o:
+                    print("    - " + o.replace("\n", "\n      "))
+                if n:
+                    print("    + " + n.replace("\n", "\n      "))
+        if len(changed) > a.detail:
+            print(f"\n(개정 조문 {len(changed) - a.detail}건 더 있음 — --detail {len(changed)})")
     print("\n※ 위 구조를 LLM이 '변경 요약 + 영향 통제항목 + 대응 체크리스트'로 가공(P3).")
 
 
@@ -305,9 +485,13 @@ def cmd_show(a):
         print(f"  {stale_note}")
     if banner:
         print(banner, end="")
+    for line in pending_lines(text, a.as_of or TODAY, a.jo):
+        print(line)
     print(f"  출처: {fm.get('출처','')}\n")
     if a.jo:
         art = extract_article(text, a.jo)
+        if art and is_deleted(art):
+            print(f"🗑️ {norm_jo(a.jo)}는 삭제된 조문이다 (조회 실패 아님)\n")
         print(art if art else f"⚠️ {norm_jo(a.jo)}를 찾지 못함"
               + (" (해당 시점 미시행/미신설일 수 있음)" if a.as_of else ""))
     else:
@@ -334,11 +518,7 @@ def cmd_diff(a):
     p = law_path(a.name, a.kind)
     rel = p.relative_to(REPO).as_posix()
     if a.at:  # 특정 개정일 커밋의 변경분
-        h = git("log", "--format=%H", f"--since={a.at} 00:00", f"--until={a.at} 23:59",
-                "--", rel).split()
-        if not h:
-            raise SystemExit(f"❌ {a.at}자 개정 커밋 없음. history로 날짜 확인.")
-        commit = h[0]
+        commit, _ = _commit_at(rel, a.at)
         print(f"=== {a.name} ({a.kind}) — {a.at} 개정 diff (커밋 {commit[:8]}) ===\n")
         print(git("show", "--format=%ci %s", commit, "--", rel))
     else:  # 최근 두 개정 비교
