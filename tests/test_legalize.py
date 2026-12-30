@@ -2,6 +2,7 @@
 
 실행: python3 -m unittest discover -s tests
 """
+import datetime
 import contextlib
 import io
 import os
@@ -138,7 +139,7 @@ class Cli(unittest.TestCase):
         out = self.run_cli("analyze", "개인정보보호법", "--at", "2026-03-10", "--detail", "9")
         self.assertIn("■ 개정 조문: 제2조, 제32조의2\n", out)  # 부칙만 늘어난 제76조는 빠진다
         self.assertIn("■ 삭제 조문: 제20조\n", out)
-        self.assertIn("공백만 다름): 제18조\n", out)
+        self.assertIn("연혁 표시만 다름): 제18조\n", out)
         self.assertIn("신설 제2호", out)  # 항이 없는 조문의 호 신설
         self.assertIn("개정 ①", out)
         self.assertIn("- **①** 인증할 수 있다.", out)
@@ -276,11 +277,44 @@ class Resolve(unittest.TestCase):
 
 
 class Units(unittest.TestCase):
+    def test_spacing_amendment_is_reported(self):
+        d = legalize.diff_units("##### 제1조 (가)\n\n인공지능 기술", "##### 제1조 (가)\n\n인공지능기술 <개정 2026.9.8>")
+        self.assertEqual([x[:2] for x in d], [("개정", "본문")])
+
     def test_text_ending_with_deletion_word_is_not_deletion(self):
         d = legalize.diff_units("##### 제1조 (가)\n\n  1\\. 정정", "##### 제1조 (가)\n\n  1\\. 개인정보의 삭제")
         self.assertEqual([x[:2] for x in d], [("개정", "제1호")])
         d = legalize.diff_units("##### 제1조 (가)\n\n  1의2\\. 정정", "##### 제1조 (가)\n\n  1의2\\. 삭제 <2026.3.10>")
         self.assertEqual([x[:2] for x in d], [("삭제", "제1호의2")])
+
+
+class Period(unittest.TestCase):
+    def test_comma_separated_clauses_and_numbers(self):
+        # 정보통신망법 제14080호의 실제 부칙 모양
+        text = "".join(f"##### 제{n}조 (가)\n\n나\n\n" for n in (22, 32, 52)) + (
+            "## 부칙\n\n부칙 <제14080호,2016.3.22>\n\n제1조(시행일) 이 법은 공포 후 6개월이 경과한 날부터 시행한다. 다만, 제22조의 개정규정은 "
+            "공포 후 1년이 경과한 날부터, 제32조제2항ㆍ제3항의 개정규정은 2016년 7월 25일부터, 제52조제4항의 개정규정은 공포한 날부터 시행한다.\n")
+        got = [(p["articles"], p["date"], p["번호"]) for p in legalize.pending_provisions(text, "2016-03-21")]
+        self.assertEqual(got, [(["제22조"], "2017-03-23", "14080"), (["제32조"], "2016-07-25", "14080"), (["제52조"], "2016-03-22", "14080")])
+
+    def test_clause_naming_the_part_outside_items(self):
+        # 정보통신망법 시행령 제25789호: '각 호 외의 부분'은 호로 나열한 부칙이 아니다
+        text = ("##### 제16조 (가)\n\n나\n\n## 부칙\n\n부칙 <제25789호,2014.11.28>\n\n제1조(시행일) 이 영은 2014년 11월 29일부터 시행한다. "
+                "다만, 제16조제1항 각 호 외의 부분 본문의 개정규정은 2015년 8월 18일부터 시행한다.\n")
+        self.assertEqual([(p["articles"], p["date"]) for p in legalize.pending_provisions(text, "2014-12-01")], [(["제16조"], "2015-08-18")])
+
+    def test_dates_that_cannot_be_computed(self):
+        base = datetime.date(1998, 9, 16)
+        self.assertIsNone(legalize._effective("이 법은 공포한 날이 속하는 달의 다음달 1일부터 시행한다", base))
+        lo, hi = legalize._effective("이 법은 공포한 날부터 2년을 넘지 아니하는 범위내에서 대통령령이 정하는 날부터 시행한다", base)
+        self.assertNotEqual(lo, hi)
+
+    def test_period_is_counted_from_the_next_day(self):
+        d = datetime.date
+        for base, term, day in ((d(2025, 2, 5), "1년", d(2026, 2, 6)), (d(2026, 3, 10), "6개월", d(2026, 9, 11)),
+                                (d(2021, 11, 30), "6개월", d(2022, 6, 1)),  # 한국농수산대학교 설치법의 실제 시행일
+                                (d(2025, 8, 30), "6개월", d(2026, 3, 1)), (d(2026, 1, 1), "30일", d(2026, 2, 1))):
+            self.assertEqual(legalize._after(base, term), day)
 
 
 if __name__ == "__main__":
