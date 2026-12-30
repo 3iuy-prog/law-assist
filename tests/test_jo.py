@@ -49,7 +49,7 @@ class NormJo(unittest.TestCase):
 
 class Cli(unittest.TestCase):
     def run_cli(self, *args):
-        return subprocess.run([sys.executable, *args], capture_output=True, text=True, timeout=60)
+        return subprocess.run([sys.executable, *args], capture_output=True, encoding="utf-8", timeout=60)
 
     def test_cli_rejects_malformed_with_exit_2(self):
         cases = [
