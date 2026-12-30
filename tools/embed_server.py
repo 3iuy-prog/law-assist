@@ -2,7 +2,7 @@
 """임베딩 모델을 메모리에 둔 채 질의 임베딩만 해 주는 로컬 상주 프로세스.
 
 rag.py search가 필요할 때 자동으로 켜고, RAG_SERVER_IDLE분(기본 15) 동안 쓰지 않으면 스스로 꺼진다.
-호출마다 torch와 모델을 다시 읽는 시간(약 10초)을 없앤다. 표준 라이브러리 소켓만 쓴다.
+호출마다 모델을 다시 읽는 시간(ONNX 약 2초, torch 약 10초)을 없앤다. 표준 라이브러리 소켓만 쓴다.
 
 - 127.0.0.1에서만 듣고, 실행할 때마다 새로 만든 토큰을 확인한다(data/cache/embed_server/*.json).
 - 켜지 못하거나 응답이 없으면 encode()가 None을 돌려주고, rag.py는 예전처럼 직접 모델을 읽는다.
@@ -44,7 +44,8 @@ def _state(model: str) -> Path:
 def _version() -> str:
     """도구가 바뀌면 옛 코드로 도는 프로세스를 쓰지 않는다."""
     here = Path(__file__).resolve().parent
-    return hashlib.sha256(b"".join((here / f).read_bytes() for f in ("embed_server.py", "rag.py"))).hexdigest()[:12]
+    return hashlib.sha256(b"".join((here / f).read_bytes() for f in ("embed_server.py", "rag.py", "onnx_embed.py"))
+                          + os.environ.get("RAG_EMBED_BACKEND", "auto").lower().encode()).hexdigest()[:12]
 
 
 def _read_state(path: Path) -> dict | None:
@@ -92,6 +93,14 @@ def _start(model: str) -> subprocess.Popen:
                                 stdout=log, stderr=log, close_fds=True, cwd=str(Path.home()), **kw)
 
 
+def _warn_if_torch(s: dict, model: str) -> None:
+    """변환본이 있는데도 torch로 켜졌으면 알린다(자세한 오류는 그 프로세스의 로그에만 남는다)."""
+    import onnx_embed
+    if s.get("backend") == "torch" and os.environ.get("RAG_EMBED_BACKEND", "auto").lower() == "auto" and onnx_embed.available(model):
+        print(f"⚠️ ONNX 모델을 쓸 수 없어 torch로 켰습니다(느리고 메모리를 더 씀). 원인: {STATE_DIR / 'server.log'}\n"
+              f"   다시 변환: python tools/onnx_embed.py export {model}", file=sys.stderr)
+
+
 def _ensure(model: str) -> dict | None:
     """켜져 있는 프로세스의 상태. 없으면 켜고 준비될 때까지 기다린다. 못 켜면 None."""
     path = _state(model)
@@ -121,6 +130,8 @@ def _ensure(model: str) -> dict | None:
         while time.time() < end:
             s = _read_state(path)
             if s and s["version"] == _version():
+                if mine:
+                    _warn_if_torch(s, model)
                 return s
             if (proc and proc.poll() is not None) or (not mine and not lock.exists()):
                 return None
@@ -181,7 +192,7 @@ def stop_all() -> int:
 
 
 # ---------- 상주 프로세스 ----------
-def serve(model: str, encoder) -> None:
+def serve(model: str, encoder, backend: str = "") -> None:
     path, token, idle = _state(model), secrets.token_hex(32), idle_seconds()
     started, count = time.time(), 0
     with socket.create_server(("127.0.0.1", 0)) as srv:
@@ -189,7 +200,7 @@ def serve(model: str, encoder) -> None:
         STATE_DIR.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(f".{os.getpid()}.tmp")
         with open(os.open(tmp, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
-            json.dump({"port": srv.getsockname()[1], "token": token, "pid": os.getpid(), "version": _version(), "model": model}, f)
+            json.dump({"port": srv.getsockname()[1], "token": token, "pid": os.getpid(), "version": _version(), "model": model, "backend": backend}, f)
         os.replace(tmp, path)
         try:
             deadline = time.monotonic() + idle
@@ -234,7 +245,7 @@ def main() -> None:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import rag
     rag.dense_encode(["준비"], model)
-    serve(model, lambda texts: rag.dense_encode(texts, model))
+    serve(model, lambda texts: rag.dense_encode(texts, model), rag.backend_name(model))
 
 
 if __name__ == "__main__":

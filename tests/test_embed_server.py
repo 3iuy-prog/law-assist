@@ -2,6 +2,7 @@
 
 실행: python3 -m unittest discover -s tests
 """
+import io
 import json
 import os
 import socket
@@ -98,6 +99,14 @@ class Server(unittest.TestCase):
                 c.sendall(junk)
         self.assertEqual(es.encode(["가"], "m").tolist(), [[1, 1]])
         self.assertEqual(len(self.starts), 1)
+
+    def test_torch_fallback_is_shown(self):
+        import onnx_embed
+        for backend, ready, warned in (("torch", True, True), ("ONNX", True, False), ("torch", False, False)):
+            err = io.StringIO()
+            with mock.patch.object(onnx_embed, "available", return_value=ready), mock.patch.object(sys, "stderr", err):
+                es._warn_if_torch({"backend": backend}, "m")
+            self.assertEqual("torch로 켰습니다" in err.getvalue(), warned)
 
     def test_falls_back_when_unavailable(self):
         with mock.patch.object(es, "_start", return_value=mock.Mock(poll=lambda: 1)):

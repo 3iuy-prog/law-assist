@@ -22,7 +22,8 @@
   python tools/rag.py drop --collection isms
   python tools/rag.py server [status|stop]                               # 켜 둔 임베딩 모델(tools/embed_server.py)
 
-의존: pypdf(PDF), sentence-transformers(선택·의미검색). 둘 다 없으면 txt/md + TF-IDF.
+의존: pypdf(PDF), sentence-transformers(선택·의미검색) 또는 onnxruntime + 변환본(tools/onnx_embed.py).
+둘 다 없으면 txt/md + TF-IDF. 모델은 ONNX → torch 순으로 시도한다(RAG_EMBED_BACKEND=onnx|torch로 고정).
 """
 from __future__ import annotations
 import argparse
@@ -35,6 +36,8 @@ import time
 import zlib
 from collections import Counter
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # onnx_embed·embed_server
 
 KB = Path(__file__).resolve().parent.parent / "data" / "kb"
 HASH_BITS = 1 << 20  # 해시 feature 공간
@@ -214,40 +217,87 @@ def build_tfidf(texts: list[str]) -> tuple[dict[int, float], list[dict[str, floa
 _MODELS: dict = {}
 
 
-def dense_available() -> bool:
+def _torch_available() -> bool:
     # import하지 않고 설치 여부만 확인(import는 torch 로드로 수 초 걸림 — TF-IDF 검색까지 느려짐)
     import importlib.util
     return importlib.util.find_spec("sentence_transformers") is not None
 
 
-def dense_encode(texts: list[str], model_name: str, show_progress: bool = False):
-    """L2 정규화된 float32 행렬(n, dim). 로컬 CPU 계산."""
+def _backend() -> str:
+    """RAG_EMBED_BACKEND=onnx|torch면 그것만 쓴다. 기본 auto = ONNX 먼저, 안 되면 torch."""
+    b = os.environ.get("RAG_EMBED_BACKEND", "auto").lower()
+    if b not in ("auto", "onnx", "torch"):
+        raise SystemExit(f"❌ RAG_EMBED_BACKEND={b} — auto, onnx, torch 중 하나")
+    return b
+
+
+def dense_available(model_name: str | None = None) -> bool:
+    import onnx_embed
+    b = _backend()
+    return (b != "torch" and onnx_embed.available(model_name or DEFAULT_MODEL)) or (b != "onnx" and _torch_available())
+
+
+def load_torch(model_name: str):
     os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
     os.environ.setdefault("TRANSFORMERS_VERBOSITY", "error")
-    import numpy as np
     from sentence_transformers import SentenceTransformer
     try:
         from transformers.utils import logging as hf_logging
         hf_logging.disable_progress_bar()     # "Loading weights" 막대가 검색 출력을 어지럽히지 않게
     except ImportError:
         pass
-    if model_name not in _MODELS:
-        try:   # 캐시에 있으면 네트워크 접근 없이 로드(오프라인 원칙)
-            m = SentenceTransformer(model_name, local_files_only=True)
-        except OSError:
-            print(f"⬇️ 임베딩 모델 최초 다운로드: {model_name} (약 2GB, 1회)", file=sys.stderr)
-            m = SentenceTransformer(model_name)
-        m.max_seq_length = 512                # 청크 800자 ≈ 400~600 토큰. 속도 위해 상한
-        _MODELS[model_name] = m
-    emb = _MODELS[model_name].encode(texts, batch_size=16, normalize_embeddings=True,
-                                     show_progress_bar=show_progress, convert_to_numpy=True)
+    try:   # 캐시에 있으면 네트워크 접근 없이 로드(오프라인 원칙)
+        m = SentenceTransformer(model_name, local_files_only=True)
+    except OSError:
+        print(f"⬇️ 임베딩 모델 최초 다운로드: {model_name} (약 2GB, 1회)", file=sys.stderr)
+        m = SentenceTransformer(model_name)
+    m.max_seq_length = 512                # 청크 800자 ≈ 400~600 토큰. 속도 위해 상한
+    return m
+
+
+def _onnx_failed(model_name: str, e: Exception) -> None:
+    """ONNX를 못 썼을 때: torch로 넘어갈 수 있으면 알리고 계속, 아니면 그대로 실패."""
+    if _backend() == "onnx" or not _torch_available():
+        raise SystemExit(f"❌ ONNX 모델을 쓸 수 없음({type(e).__name__}: {str(e)[:200]})\n"
+                         f"   다시 변환: python tools/onnx_embed.py export {model_name}")
+    print(f"⚠️ ONNX 모델을 쓸 수 없어 torch로 실행합니다({type(e).__name__}: {str(e)[:200]})", file=sys.stderr)
+
+
+def dense_encode(texts: list[str], model_name: str, show_progress: bool = False):
+    """L2 정규화된 float32 행렬(n, dim). 로컬 CPU 계산. ONNX 변환본이 있으면 먼저 쓰고, 안 되면 torch."""
+    import numpy as np
+    import onnx_embed
+    if model_name not in _MODELS and _backend() != "torch" and onnx_embed.available(model_name):
+        try:
+            _MODELS[model_name] = onnx_embed.load(model_name)
+        except Exception as e:               # 파일 손상·메모리 부족·패키지 오류 등 무엇이든 torch로
+            _onnx_failed(model_name, e)
+    m = _MODELS.get(model_name)
+    if isinstance(m, onnx_embed.OnnxModel):
+        try:
+            return m.encode(texts, show_progress=show_progress)
+        except Exception as e:
+            _onnx_failed(model_name, e)
+            del _MODELS[model_name]
+            m = None
+    if m is None:
+        if _backend() == "onnx":
+            raise SystemExit(f"❌ ONNX 변환본 없음 — python tools/onnx_embed.py export {model_name}")
+        m = _MODELS[model_name] = load_torch(model_name)
+    emb = m.encode(texts, batch_size=16, normalize_embeddings=True,
+                   show_progress_bar=show_progress, convert_to_numpy=True)
     return np.asarray(emb, dtype=np.float32)
+
+
+def backend_name(model_name: str) -> str:
+    """지금 메모리에 있는 모델의 종류."""
+    import onnx_embed
+    return "ONNX" if isinstance(_MODELS.get(model_name), onnx_embed.OnnxModel) else "torch"
 
 
 def query_encode(texts: list[str], model_name: str):
     """질의 임베딩. 모델을 켜 둔 프로세스(embed_server)에 맡기고, 안 되면 이 프로세스에서 직접 한다."""
     if model_name not in _MODELS:
-        sys.path.insert(0, str(Path(__file__).resolve().parent))
         import embed_server
         emb = embed_server.encode(texts, model_name)
         if emb is not None:
@@ -313,11 +363,11 @@ def load_collection(name: str) -> dict:
 
 
 def resolve_mode(col: dict, mode: str) -> str:
-    has_dense = "dense_path" in col and dense_available()
+    has_dense = "dense_path" in col and dense_available(col["meta"]["dense_model"])
     if mode == "auto":
         return "hybrid" if has_dense else "tfidf"
     if mode in ("hybrid", "dense") and not has_dense:
-        why = ("sentence-transformers 미설치" if not dense_available()
+        why = ("sentence-transformers 미설치(또는 ONNX 변환본 없음)" if not dense_available(col["meta"].get("dense_model"))
                else "이 컬렉션에 임베딩 없음 — 재인그레스트 필요")
         raise SystemExit(f"❌ --mode {mode} 불가: {why}")
     return mode
@@ -404,7 +454,7 @@ def cmd_ingest(a):
                   f"기존 문서를 유지하고 추가하려면 --append")
         model = None
         if not a.no_dense:
-            if dense_available():
+            if dense_available(a.model):
                 model = a.model or DEFAULT_MODEL
                 print(f"🧠 임베딩 생성: {model} (청크 {len(new)}개, 로컬 실행)")
             else:
@@ -448,7 +498,7 @@ def _append(a, new: list[dict]) -> dict:
                          f"— 전체 파일로 다시 ingest(--append 없이)")
     if a.no_dense:
         raise SystemExit("❌ 기존 컬렉션에 임베딩이 있어 --no-dense로 추가할 수 없습니다.")
-    if not dense_available():
+    if not dense_available(model):
         raise SystemExit(f"❌ 기존 컬렉션에 임베딩({model})이 있어 새 청크도 임베딩해야 합니다 "
                          f"— sentence-transformers 설치 필요")
     import numpy as np
@@ -592,7 +642,7 @@ def cmd_server(a):
         return
     on = embed_server.running()
     for _, s, info in on:
-        print(f"켜짐: {s['model']} (PID {s['pid']}) — {info['uptime'] / 60:.0f}분째, 질의 {info['count']}건, "
+        print(f"켜짐: {s['model']} [{s.get('backend', '?')}] (PID {s['pid']}) — {info['uptime'] / 60:.0f}분째, 질의 {info['count']}건, "
               f"더 쓰지 않으면 {info['left'] / 60:.0f}분 뒤 꺼짐")
     if not on:
         print("켜져 있는 임베딩 모델 없음 (의미검색을 하면 자동으로 켜짐)")

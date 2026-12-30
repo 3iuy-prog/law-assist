@@ -37,10 +37,19 @@ python3 tools/rag.py drop --collection isms
 - **속도(CPU, 2026-11-11 측정)**
   - 인덱싱: 모델 로드 약 10초 + 임베딩 청크당 약 0.6초. 실측: ISMS-P 안내서 2023.11.23판(264쪽, 484청크) **약 7분**(다른 작업과 CPU 공유 상태). 문서 추가 시 1회성. `ingest`·`reindex`는 끝에 소요 시간을 출력한다.
   - `reindex`(TF-IDF만): 484청크 0.8초.
-  - 검색: 첫 호출은 torch·모델 로드로 약 11초, 그 뒤로는 **약 0.5초**(2026-12-30 측정, 질의 2개). TF-IDF 모드는 약 0.3초.
+  - 검색: 첫 호출은 모델을 켜느라 **ONNX 약 3초, torch 약 11초**, 그 뒤로는 약 0.5초(2026-12-30 측정, 질의 2개). TF-IDF 모드는 약 0.3초.
+- **ONNX 먼저, 안 되면 torch** — [tools/onnx_embed.py](../tools/onnx_embed.py): 모델을 한 번 변환해 두면 torch를 불러오지 않아 빨리 켜진다.
+  ```bash
+  python3 -m pip install --user sentence-transformers onnx onnxscript onnxruntime   # 변환할 때 필요
+  python3 tools/onnx_embed.py export     # 1회, 약 1분. data/cache/onnx/에 2.3GB
+  ```
+  - 변환본이 없으면 조용히 torch를 쓴다. 변환본이 있는데 읽기·실행에 실패하면 경고를 내고 torch로 넘어간다. 고정하려면 `RAG_EMBED_BACKEND=onnx|torch`.
+  - 정밀도를 줄이지 않아 torch로 만든 기존 색인을 그대로 쓴다. 변환할 때 torch와 결과를 비교해 다르면 저장하지 않는다. 확인(2026-12-30): 5개 컬렉션 × 평가 질의 75개 = 375건의 상위 10개 순서가 torch와 모두 같음.
+  - 실행에는 `onnxruntime`·`tokenizers`·`numpy`만 필요하다. 변환 뒤에는 torch가 없어도 되지만, 그러면 대체 수단이 없다. 인덱싱 속도는 torch와 같다(청크당 약 0.7초).
+  - 남이 올린 ONNX 파일은 쓰지 않는다. 모델 제공처(nlpai-lab)가 배포한 변환본이 없어 원본에서 직접 만든다.
 - **모델 상주** — [tools/embed_server.py](../tools/embed_server.py): 첫 의미검색 때 모델을 든 프로세스가 뒤에서 켜지고 이후 검색이 함께 쓴다. 검색 결과는 직접 계산한 것과 같다.
-  - 켜져 있는 동안 메모리를 **약 3GB** 쓴다. 15분 동안 검색이 없으면 스스로 꺼진다(`RAG_SERVER_IDLE=<분>`).
-  - 상태 확인·끄기: `python3 tools/rag.py server status` / `server stop`. 아예 쓰지 않으려면 `RAG_SERVER=off`(검색마다 약 11초).
+  - 켜져 있는 동안 메모리를 **ONNX 약 1.5GB, torch 약 3GB** 쓴다. 15분 동안 검색이 없으면 스스로 꺼진다(`RAG_SERVER_IDLE=<분>`).
+  - 상태 확인·끄기: `python3 tools/rag.py server status`(ONNX/torch 표시) / `server stop`. 아예 쓰지 않으려면 `RAG_SERVER=off`(검색마다 모델을 새로 읽음).
   - 127.0.0.1에서만 듣고 실행마다 바뀌는 토큰을 확인한다. 질의 내용은 기록하지 않는다. 켜지 못하면 예전처럼 직접 모델을 읽는다.
   - `ingest`는 상주 프로세스를 쓰지 않고 따로 모델을 읽는다. 메모리가 빠듯하면 먼저 `server stop`.
 - **문서 추가 `--append`**: 기존 청크·임베딩은 그대로 두고 새 파일의 청크만 임베딩해 덧붙인다(PDF 1권 추가 비용 = 그 PDF 임베딩 시간만).
