@@ -8,8 +8,13 @@ openpyxl>=3.1      # 신구대조표 엑셀 출력 (tools/compare.py)
 
 # 선택(의미검색): 설치하면 rag.py가 TF-IDF + 로컬 임베딩 하이브리드로 동작.
 # torch 포함 약 3GB + 첫 실행 시 모델(nlpai-lab/KURE-v1, 약 2.3GB) 다운로드. 미설치 시 TF-IDF만.
-# 설치하면 첫 검색 뒤 모델이 15분간 메모리(약 3GB)에 남는다 — docs/05-rag.md '모델 상주'
+# 설치하면 첫 검색 뒤 모델이 15분간 메모리(torch 약 3GB, ONNX 약 1.5GB)에 남는다 — docs/05-rag.md '모델 상주'
 # sentence-transformers>=3.0
+
+# 선택(빠른 시작): 임베딩 모델을 ONNX로 바꿔 torch 없이 실행. 변환은 python tools/onnx_embed.py export
+# onnxruntime>=1.20
+# onnx>=1.17          # 변환할 때만
+# onnxscript>=0.5     # 변환할 때만
 
 # 선택(PDF → Markdown, 권장): tools/pdf2md.py. 표·레이아웃 모델 첫 실행 시 다운로드.
 # docling>=2.0
