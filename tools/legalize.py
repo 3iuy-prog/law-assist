@@ -9,6 +9,7 @@
   python tools/legalize.py list
   python tools/legalize.py show 개인정보보호법 --jo 21
   python tools/legalize.py show 개인정보보호법 --as-of 2026-07-16   # 그날 시행 중이던 현행본
+  python tools/legalize.py addenda 개인정보보호법 --jo 34         # 그 조문의 적용례·경과조치(개정별 공포일·시행일 포함)
   python tools/legalize.py history 개인정보보호법
   python tools/legalize.py diff 개인정보보호법 --at 2023-03-14   # 해당 개정 커밋의 변경분
   python tools/legalize.py sync                                  # 원격 최신본으로 즉시 동기화
@@ -376,6 +377,38 @@ def pending_provisions(text: str, as_of: str) -> list[dict]:
     return out
 
 
+def addenda_articles(text: str, words: list[str], jo: str | None = None) -> list[dict]:
+    """부칙 조문 중 words가 하나라도 나오는 것을 개정별로(최신 공포순). jo를 주면 본칙의 그 조문을 다루는 것만.
+
+    '이 법 시행 이후'가 언제부터인지 알 수 있도록 그 개정의 공포일·시행일을 함께 준다.
+    '부칙(다른 법)'의 조문은 그 다른 법에 관한 것이라 뺀다.
+    반환: {공포, 번호, 시행(판정 못 하면 None), 시행문구, articles: [원문]}
+    """
+    m = _ADDENDA_RE.search(text)
+    if not m:
+        return []
+    addenda, known = text[m.start():], list(extract_all_articles(text))
+    if jo and norm_jo(jo) not in known:
+        known.append(norm_jo(jo))
+    heads, out = list(_PROMULGATED_RE.finditer(addenda)), []
+    for i, h in enumerate(heads):
+        if h.group(1):
+            continue
+        base = datetime.date(*map(int, h.groups()[1:]))
+        block = addenda[h.end(): heads[i + 1].start() if i + 1 < len(heads) else len(addenda)]
+        parts = [" ".join(x.split()) for x in re.split(rf"^(?=\s*{_JO}\s*\()", block, flags=re.M) if x.strip()]
+        hits = [x for x in parts if any(w in x for w in words)
+                and (not jo or norm_jo(jo) in _clause_articles(re.sub(rf"^{_JO}", "", x), known))]
+        if not hits:
+            continue
+        clause = next((x for x in parts if re.search(r"시행한다", x)), "")
+        eff = _effective(re.split(r"다만,", clause)[0], base) if clause else None
+        no = re.search(r"제\s*([\d-]+)\s*호", h.group(0)[h.group(0).rfind("<"):])
+        out.append({"공포": base.isoformat(), "번호": no.group(1).lstrip("0") if no else "",
+                    "시행": eff[0] if eff and eff[0] == eff[1] else None, "시행문구": clause, "articles": hits})
+    return sorted(out, key=lambda r: r["공포"], reverse=True)
+
+
 def pending_lines(text: str, as_of: str, jo: str | None = None) -> list[str]:
     """시행 전 규정 경고문. jo를 주면 그 조문에 걸린 것만."""
     out = []
@@ -602,6 +635,26 @@ def cmd_show(a):
         print(body[: a.limit] + ("\n…(생략)" if len(body) > a.limit else ""))
 
 
+def cmd_addenda(a):
+    rel = law_path(a.name, a.kind).relative_to(REPO).as_posix()
+    day = a.as_of or TODAY
+    v = _inforce_commit(rel, day)
+    if not v:
+        raise SystemExit(f"❌ {day} 기준 시행본을 찾지 못함.")
+    rows = addenda_articles(git("show", f"{v['commit']}:{rel}"), a.find, a.jo)
+    print(f"=== {a.name} ({a.kind}) 부칙 — {'·'.join(a.find)}" + (f", {a.jo} 관련" if a.jo else "") + f" ({day} 기준 시행본, 최신 공포순) ===")
+    if stale_note:
+        print(f"  {stale_note}")
+    if not rows:
+        print("⚠️ 해당하는 부칙 조문 없음")
+    for r in rows:
+        print(f"\n■ 제{r['번호']}호, {r['공포']} 공포 — 시행(부칙 본문) {r['시행'] or '확인 필요'}")
+        print(f"  {r['시행문구']}")
+        for x in r["articles"]:
+            if x != r["시행문구"]:
+                print(f"  • {x}")
+
+
 def cmd_sync(_):
     sync(force=True)
     head = _git_try("log", "-1", "--format=%h %cs %s").stdout.strip()
@@ -653,6 +706,13 @@ def main():
                    help="그 날짜에 시행 중이던 버전 조회 (기본: 최신 공포본, 시행 전이면 경고)")
     s.add_argument("--limit", type=int, default=3000)
     s.set_defaults(func=cmd_show)
+
+    s = sub.add_parser("addenda", help="부칙의 적용례·경과조치를 공포일·시행일과 함께 조회")
+    s.add_argument("name"); s.add_argument("--kind", default="법률", choices=KINDS)
+    s.add_argument("--jo", type=jo_arg, help="본칙의 이 조문을 다루는 것만")
+    s.add_argument("--find", nargs="+", default=["적용례", "경과조치"], metavar="낱말", help="부칙 조문에서 찾을 말 (기본: 적용례 경과조치)")
+    s.add_argument("--as-of", dest="as_of", type=date_arg, metavar="YYYY-MM-DD", help="그 날짜에 시행 중이던 버전 (기본: 오늘)")
+    s.set_defaults(func=cmd_addenda)
 
     s = sub.add_parser("history", help="개정이력")
     s.add_argument("name"); s.add_argument("--kind", default="법률", choices=KINDS)

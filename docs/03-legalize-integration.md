@@ -60,11 +60,12 @@ python3 tools/legalize.py show 개인정보보호법 --jo 21     # 특정 조문
 python3 tools/legalize.py show 전자금융거래법 --kind 시행령
 python3 tools/legalize.py show 개인정보보호법 --jo 29 --as-of 2026-01-05   # 날짜는 YYYY-MM-DD만 받는다(아니면 종료 코드 2)
 python3 tools/legalize.py history 개인정보보호법          # 개정이력(커밋=개정)
+python3 tools/legalize.py addenda 개인정보보호법 --jo 34     # 그 조문의 적용례·경과조치(개정별 공포일·시행일 포함)
 python3 tools/legalize.py diff 개인정보보호법 --at 2026-03-10   # 해당 개정 변경분
 python3 tools/legalize.py diff 개인정보보호법             # 최근 두 개정 비교
 ```
 
-기능: `list`(대상 목록) · `show`(법령/조문, frontmatter 시행일 포함) · `history`(개정 목록) · `diff`(개정 변경분).
+기능: `list`(대상 목록) · `show`(법령/조문, frontmatter 시행일 포함) · `history`(개정 목록) · `diff`(개정 변경분) · `addenda`(부칙의 적용례·경과조치. `--find`로 다른 말도 찾는다. `부칙(다른 법)`은 그 다른 법에 관한 것이라 뺀다).
 
 ## 고시·세칙 조회 — [tools/admrule.py](../tools/admrule.py)
 ```bash

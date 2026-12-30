@@ -234,6 +234,29 @@ class Pending(unittest.TestCase):
         self.assertEqual(self.pend(t, "2026-12-29"), [(["제3조"], None)])
 
 
+class Addenda(unittest.TestCase):
+    TEXT = law("부칙 <제1호,2023.3.14>\n\n제1조(시행일) 이 법은 공포 후 6개월이 경과한 날부터 시행한다.\n\n"
+               "제2조(통지에 관한 적용례) 제3조의 개정규정은 이 법 시행 이후 알게 된 경우부터 적용한다.\n\n"
+               "부칙(다른 법) <제2호,2024.1.2>\n\n제1조(시행일) 이 법은 공포한 날부터 시행한다.\n\n"
+               "제2조(적용례) 제3조의 개정규정은 이 법 시행 이후부터 적용한다.\n\n"
+               "부칙 <제3호,2026.3.10>\n\n제1조(시행일) 이 법은 공포한 날부터 시행한다.\n\n"
+               "제2조(적용례) ① 제3조의2의 개정규정은 이 법 시행 이후부터 적용한다.\n\n② 제2조부터 제4조까지의 개정규정도 같다.\n\n"
+               "제3조(과태료에 관한 경과조치) 제5조에 따른다.")
+
+    def get(self, jo=None, words=("적용례", "경과조치")):
+        return [(r["번호"], r["공포"], r["시행"], len(r["articles"])) for r in legalize.addenda_articles(self.TEXT, list(words), jo)]
+
+    def test_newest_first_with_dates_and_without_other_laws(self):
+        self.assertEqual(self.get(), [("3", "2026-03-10", "2026-03-10", 2), ("1", "2023-03-14", "2023-09-15", 1)])
+
+    def test_filter_by_article(self):
+        self.assertEqual([r[0] for r in self.get("3")], ["3", "1"])  # '제2조부터 제4조까지'에 들어간다
+        self.assertEqual([r[0] for r in self.get("3의2")], ["3"])  # 제3조와 섞이지 않는다
+        self.assertEqual(self.get("5")[0][3], 1)
+        self.assertEqual(self.get("7"), [])  # 부칙 자신의 조 번호는 세지 않는다
+        self.assertEqual(self.get("5", ["적용례"]), [])
+
+
 class Resolve(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
