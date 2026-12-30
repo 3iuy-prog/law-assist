@@ -57,7 +57,7 @@ EXTRA_LAWS = {
     "여신전문금융업법": "여신전문금융업법",
 }
 SHORT_NAMES = {"여전법": "여신전문금융업법", "클라우드법": "클라우드컴퓨팅법"}  # 이름 일부로는 못 찾는 약칭
-KINDS = ["법률", "시행령", "시행규칙"]  # 시행세칙/고시는 행정규칙 → MCP 담당
+KINDS = ["법률", "시행령", "시행규칙"]  # 시행세칙/고시는 행정규칙 → admrule.py
 
 
 def resolve(name: str) -> str:
@@ -311,6 +311,12 @@ def _clause_articles(clause: str, known: list[str]) -> list[str]:
     return [k for k in known if k in out]
 
 
+def _created_after(article: str, base: datetime.date) -> bool:
+    """조문이 base보다 나중에 신설됐는가. 그렇다면 base의 부칙이 가리킨 것은 같은 번호를 쓰던 옛 조문이다."""
+    m = re.search(r"\[본조\s*신설\s*(\d{4})[.\s]+(\d{1,2})[.\s]+(\d{1,2})", article)  # 원문에 '2025. 2. .5.' 같은 오기가 있다
+    return bool(m) and tuple(map(int, m.groups())) > (base.year, base.month, base.day)
+
+
 def pending_provisions(text: str, as_of: str) -> list[dict]:
     """이 공포본에 실려 있지만 as_of에는 시행 전이거나 시행일을 판정하지 못한 규정.
 
@@ -339,6 +345,10 @@ def pending_provisions(text: str, as_of: str) -> list[dict]:
         def add(clause: str, names: list[str], eff: tuple[str, str] | None):
             if eff and eff[1] <= as_of:
                 return  # 이미 시행
+            live = [k for k in names if not _created_after(articles[k], base)]
+            if names and not live:
+                return
+            names = live
             date = eff[0] if eff and eff[0] == eff[1] else None  # 범위로만 정해졌으면 날짜를 단정하지 않는다
             out.append({"articles": names, "date": date,
                         "clause": " ".join(clause.split()), "공포": base.isoformat(), "번호": number, "타법": bool(h.group(1))})
