@@ -2,6 +2,8 @@
 
 실행: python3 -m unittest discover -s tests
 """
+import contextlib
+import io
 import json
 import os
 import subprocess
@@ -143,6 +145,13 @@ class Addenda(unittest.TestCase):
         self.assertEqual([(p["date"], p["articles"]) for p in pend], [("2027-07-01", ["제9조"])])
 
 
+    def test_clause_about_a_reused_article_number_is_ignored(self):
+        text = ("##### 제3조 (통지)\n\n알린다.\n  [본조신설 {}]\n\n## 부칙\n\n부칙 <제7호,2015. 3. 18.>\n\n"
+                "제1조(시행일) 이 규정은 고시한 날부터 시행한다. 다만, 제3조의 개정규정은 기관이 성립한 날부터 시행한다.\n")
+        self.assertEqual(legalize.pending_provisions(text.format("2025. 2. .5."), "2026-12-30"), [])
+        for same_or_older in ("2015. 3. 18.", "2014. 1. 1."):
+            self.assertEqual(legalize.pending_provisions(text.format(same_or_older), "2026-12-30")[0]["articles"], ["제3조"])
+
     def test_quoted_future_text_stays_in_its_article(self):
         new = self.OLD.replace("이 법은", "제1조(시행일) 이 법은") + "\n[제2호에 의하여 아래의 내용으로 시행됨.\n\n제1조(시행일) 이 법은 2030년 1월 1일부터 시행한다.]\n"
         self.assertEqual([(r["para"], r["how"]) for r in compare.compare_addenda("", new)], [("제1조", "부칙 신설")])
@@ -236,6 +245,40 @@ class Notice(unittest.TestCase):
         self.assertEqual([(r["jo"], r["how"], marked(r["old"]), marked(r["new"]), r["근거"]) for r in res["rows"]],
                          [("제1조", "개정", ["10자리"], ["12자리"], "고시 제2026-2호")])
         self.assertIn("별표·부칙을 비교하지 못함", res["missing"][0])
+
+    def run_cli(self, *argv):
+        out = io.StringIO()
+        with mock.patch.object(sys, "argv", ["admrule.py", "--no-sync", *argv]), contextlib.redirect_stdout(out):
+            admrule.main()
+        return out.getvalue()
+
+    def test_show_picks_version_in_force(self):
+        now = self.run_cli("show", "보호조치기준", "--jo", "1", "--as-of", "2026-07-01")
+        self.assertIn("12자리", now)
+        self.assertIn("부칙을 확인하지 못함", now)  # 조문별 시행일을 모른다는 사실을 숨기지 않는다
+        past = self.run_cli("show", "보호조치기준", "--jo", "1", "--as-of", "2026-06-30")
+        self.assertIn("10자리", past)
+        self.assertNotIn("12자리", past)
+        self.assertIn("2026-07-01 시행", past)
+        with self.assertRaises(SystemExit):
+            self.run_cli("show", "보호조치기준", "--as-of", "2024-12-31")
+
+    def test_show_warns_provisions_not_yet_in_force(self):
+        doc = {"부칙": {"부칙내용": ["부칙 <제2026-2호, 2026. 7. 1.>제1조(시행일) 이 고시는 발령한 날부터 시행한다. "
+                                 "다만, 제1조는 2027년 1월 1일부터 시행한다."]}}
+        with mock.patch.object(lawapi, "fetch", return_value=doc):
+            out = self.run_cli("show", "보호조치기준", "--jo", "1", "--as-of", "2026-12-30")
+            self.assertIn("2027-01-01 시행 예정", out)
+            self.assertNotIn("시행 예정", self.run_cli("show", "보호조치기준", "--jo", "1", "--as-of", "2027-01-01"))
+
+    def test_find_ignores_spacing_and_reports_missing(self):
+        out = self.run_cli("show", "보호조치기준", "--find", "암호 는12 자리")
+        self.assertRegex(out, r"제1조 \(암호\)\n  암호는 12자리 +이상으로 한다")
+        self.assertIn("조문 없음", self.run_cli("show", "보호조치기준", "--find", "퇴직"))
+        self.assertIn("제9조를 찾지 못함", self.run_cli("show", "보호조치기준", "--jo", "1", "9"))
+
+    def test_label_hides_placeholder_number(self):
+        self.assertEqual([admrule.label({"종류": "세칙", "번호": n}) for n in ("9999", "", "3")], ["세칙", "세칙", "세칙 제3호"])
 
     def test_unknown_notice_suggests_similar(self):
         with self.assertRaises(SystemExit) as e:

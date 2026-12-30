@@ -6,7 +6,7 @@
 - [docs/00-data-sources.md](docs/00-data-sources.md) — 데이터 3계층(L1 법령 / L2 행정규칙 / L3 인증·점검기준)과 수집 갭
 - [docs/01-architecture.md](docs/01-architecture.md) — 시스템 구성, 4대 파이프라인, 기술스택
 - [docs/02-mcp-setup.md](docs/02-mcp-setup.md) — 한국 법령 MCP 연결·테스트 절차
-- [docs/03-legalize-integration.md](docs/03-legalize-integration.md) — legalize-kr 연동(개정이력·diff), 헬퍼 [tools/legalize.py](tools/legalize.py)
+- [docs/03-legalize-integration.md](docs/03-legalize-integration.md) — legalize-kr 연동(개정이력·diff), 헬퍼 [tools/legalize.py](tools/legalize.py), 고시·세칙 조회 [tools/admrule.py](tools/admrule.py)
 - [docs/04-p2-p3-implementation.md](docs/04-p2-p3-implementation.md) — P2 크로스매핑([tools/crossmap.py](tools/crossmap.py)) · P3 개정영향(analyze)
 - [docs/05-rag.md](docs/05-rag.md) — 범용 RAG(아무 PDF→지식베이스), 헬퍼 [tools/rag.py](tools/rag.py)
 - [docs/06-relations.md](docs/06-relations.md) — 인그레스트 시 관계 추출(ISMS-P 관련 법규 → 역방향 전수 조회), 헬퍼 [tools/relations.py](tools/relations.py)

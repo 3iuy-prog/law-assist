@@ -60,7 +60,7 @@ git clone https://github.com/legalize-kr/legalize-kr vendor/legalize-kr
 > `vendor/`는 용량이 커서 커밋되지 않습니다. 각자 clone 해 주세요.
 > 이후 최신화는 자동입니다 — `legalize.py`가 실행할 때마다 원격 최신 여부를 확인해 맞춥니다(하루 1회, 즉시 갱신은 `python3 tools/legalize.py sync`).
 
-고시 신구대조표까지 만들려면 행정규칙 저장소(약 1.2GB)도 받습니다(선택, [docs/08](docs/08-compare-table.md)).
+고시 원문 조회(`tools/admrule.py`)와 고시 신구대조표를 쓰려면 행정규칙 저장소(약 1.2GB)도 받습니다(선택·권장, [docs/03](docs/03-legalize-integration.md)·[docs/08](docs/08-compare-table.md)).
 ```bash
 git clone --no-checkout https://github.com/legalize-kr/admrule-kr vendor/admrule-kr
 ```
@@ -87,6 +87,7 @@ git clone --no-checkout https://github.com/legalize-kr/admrule-kr vendor/admrule
 /legal-answer 개인정보보호법상 개인정보 유출 통지는 며칠 이내에 해야 하나?
 /legal-answer '접근권한 최소화' 통제에 관련되는 법령과 ISMS-P 인증기준을 매핑해줘
 /legal-answer 클라우드로 옮긴 고객상담 시스템의 제3자 리스크를 점검해줘 (개인정보 처리위탁 포함)
+/legal-answer 퇴사한 직원 계정으로 고객 정보를 조회한 흔적이 나왔어. 신고해야 돼?
 /legal-answer 개인정보보호법 2026-03-10 개정으로 뭐가 바뀌었고, 시행일별로 우리가 뭘 대응해야 하나?
 ```
 질의 유형에 따라 자동으로 흐름이 갈립니다.
@@ -98,7 +99,8 @@ flowchart LR
     R -->|통제 매핑| B["crossmap.py<br/>→ 통제↔법령 표"]
     R -->|개정 영향| C["legalize.py analyze<br/>→ 변경+대응 체크리스트"]
     R -->|문서 진단| D["rag.py search<br/>→ 기준 매칭+gap"]
-    A & B & C & D --> V["검증·시행일 확인·참고고지"] --> O["표준 답변"]
+    R -->|사고·신고| I["legalize.py + admrule.py<br/>→ 상황별 신고·통지+지금 할 일"]
+    A & B & C & D & I --> V["검증·시행일 확인·참고고지"] --> O["표준 답변"]
 ```
 
 ### STEP 5. 새 가이드/고시 PDF를 지식베이스에 추가 (L3 확장)
